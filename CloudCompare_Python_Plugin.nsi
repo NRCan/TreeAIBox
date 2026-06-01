@@ -47,6 +47,9 @@ Var CCPathFound
 Var HasNvidiaGPU
 Var QtSeries
 Var QtNext
+Var IsInstalled     ; "1" if a previous TreeAIBox install was detected
+Var ReinstallRadio
+Var UninstallRadio
 
 !define MUI_ABORTWARNING
 !define MUI_ICON "treeaibox_logo.ico"
@@ -57,6 +60,7 @@ Var QtNext
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "LICENSE.txt"
+Page custom ExistingInstallPage ExistingInstallPageLeave
 Page custom CCPathSelection CCPathSelectionLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -238,6 +242,51 @@ Function .onInit
     Delete "$TEMP\check_nvidia.bat"
 
     Call FindCloudCompare
+
+    ; --- Detect an existing TreeAIBox install (choice shown on its own page) -
+    StrCpy $IsInstalled "0"
+    ${If} ${FileExists} "$LOCALAPPDATA\TreeAIBox\Plugins\TreeAIBox\TreeAIBox.py"
+        StrCpy $IsInstalled "1"
+    ${ElseIf} ${FileExists} "$LOCALAPPDATA\TreeAIBox\Uninstall.exe"
+        StrCpy $IsInstalled "1"
+    ${EndIf}
+FunctionEnd
+
+; ---- "Already installed" page: clear, labelled radio choices ---------------
+; Shown only when a previous install is detected. Replaces a vague Yes/No/Cancel
+; message box so the buttons match the actions.
+Function ExistingInstallPage
+    ${If} $IsInstalled != "1"
+        Abort   ; fresh install: skip this page entirely
+    ${EndIf}
+    !insertmacro MUI_HEADER_TEXT "TreeAIBox is already installed" "Choose what you want to do."
+    nsDialogs::Create 1018
+    Pop $0
+
+    ${NSD_CreateLabel} 0 0 100% 24u "A previous TreeAIBox installation was found on this computer. Select an option below, then click Next:"
+    Pop $0
+
+    ${NSD_CreateRadioButton} 8u 34u 92% 12u "Reinstall / repair TreeAIBox (recommended)"
+    Pop $ReinstallRadio
+    ${NSD_CreateRadioButton} 8u 52u 92% 12u "Uninstall TreeAIBox"
+    Pop $UninstallRadio
+    ${NSD_SetState} $ReinstallRadio ${BST_CHECKED}
+
+    nsDialogs::Show
+FunctionEnd
+
+Function ExistingInstallPageLeave
+    ${NSD_GetState} $UninstallRadio $0
+    ${If} $0 == ${BST_CHECKED}
+        ; Run the uninstaller from a temp copy so it can also delete the original
+        ; Uninstall.exe in %LOCALAPPDATA% (a running exe can't delete itself).
+        DetailPrint "Uninstalling TreeAIBox..."
+        CopyFiles /SILENT "$LOCALAPPDATA\TreeAIBox\Uninstall.exe" "$TEMP\TreeAIBox_unin.exe"
+        ExecWait '"$TEMP\TreeAIBox_unin.exe" _?=$LOCALAPPDATA\TreeAIBox'
+        Delete "$TEMP\TreeAIBox_unin.exe"
+        Quit
+    ${EndIf}
+    ; Reinstall / repair: continue into the normal (idempotent) install flow.
 FunctionEnd
 
 ; ---- CloudCompare location page --------------------------------------------
