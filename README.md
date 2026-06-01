@@ -65,9 +65,9 @@ CloudCompare ships its **own embedded Python**, so you do **not** need to instal
 
 1. Install the latest **CloudCompare** from [cloudcompare.org/release](https://www.cloudcompare.org/release/).
 2. Download **`TreeAIBox_Plugin_Installer.exe`** from the [releases page](https://github.com/NRCan/TreeAIBox/releases).
-3. **Right-click → Run as administrator**, then follow the prompts.
+3. **Double-click** it and follow the prompts — **no administrator rights needed**.
 
-The installer auto-detects CloudCompare, detects your NVIDIA GPU (installs CUDA PyTorch, otherwise CPU PyTorch), installs all packages into CloudCompare's embedded Python, copies the plugin files (including `LICENSE.txt`), and registers TreeAIBox. Restart CloudCompare when it finishes, then launch **TreeAIBox** from the Python plugin toolbar.
+The installer auto-detects CloudCompare and your NVIDIA GPU (installs CUDA PyTorch, otherwise CPU PyTorch), builds an isolated environment in your user folder (`%LOCALAPPDATA%\TreeAIBox`), installs all packages and the matching PyQt6, copies the plugin files (including `LICENSE.txt`), and points CloudCompare at the environment automatically. Because everything lives in your user folder rather than inside CloudCompare, it is not disturbed when CloudCompare is upgraded. Restart CloudCompare when it finishes, then launch **TreeAIBox** from the Python plugin toolbar.
 
 ### 🍎 macOS
 
@@ -97,7 +97,24 @@ The installer auto-detects CloudCompare, detects your NVIDIA GPU (installs CUDA 
 
 Then point CloudCompare at the printed environment via **Plugins → Python Plugin → Show Settings → "local"**, and register `TreeAIBox.py`.
 
-> **Note:** The Windows installer is built from the NSIS script `CloudCompare_Python_Plugin.nsi`, which you can edit to customize paths or package versions.
+> **Note for maintainers:** There are two independent install paths:
+>
+> - The **Windows installer** is the `.exe`, **compiled** from the NSIS script `CloudCompare_Python_Plugin.nsi`. Editing the `.nsi` does **not** change the `.exe` until you recompile it (`makensis CloudCompare_Python_Plugin.nsi`); end users only ever run the `.exe`.
+> - The **macOS/Linux/advanced** path runs `install.py` directly — it is a standalone Python script with **no build step**.
+>
+> These two are **independent**: each has its own logic (e.g. both detect CloudCompare's Qt version separately), so editing `install.py` never requires recompiling the `.exe`, and editing the `.nsi` never affects `install.py`. The built `.exe` is distributed via [Releases](https://github.com/NRCan/TreeAIBox/releases), not committed to the repository.
+
+### 🗑️ Uninstalling
+
+Uninstalling removes the TreeAIBox environment and plugin files and reverts CloudCompare to its own embedded Python. It only removes TreeAIBox's own registration — any other registered scripts are left untouched, and your CloudCompare settings stay intact. **Close CloudCompare first.**
+
+- **Windows** — uninstall it like any program: **Settings → Apps → TreeAIBox Plugin for CloudCompare → Uninstall** (or run `Uninstall.exe` in `%LOCALAPPDATA%\TreeAIBox`). If you cannot find it, run the standalone script `uninstall_windows.ps1` (right-click → **Run with PowerShell**).
+- **macOS / Linux / advanced (any OS)** — run the installer engine with `--uninstall`:
+  ```bash
+  "<CloudCompare-python>" install.py --uninstall
+  ```
+
+Restart CloudCompare afterwards to apply.
 
 ## ▶️ Usage
 
@@ -393,9 +410,9 @@ CloudCompare embarque **son propre Python intégré** : vous n'avez donc **pas**
 
 1. Installez la dernière version de **CloudCompare** depuis [cloudcompare.org/release](https://www.cloudcompare.org/release/).
 2. Téléchargez **`TreeAIBox_Plugin_Installer.exe`** depuis la [page des releases](https://github.com/NRCan/TreeAIBox/releases).
-3. **Clic droit → Exécuter en tant qu'administrateur**, puis suivez les instructions.
+3. **Double-cliquez** dessus et suivez les instructions — **aucun droit administrateur requis**.
 
-L'installateur détecte CloudCompare, détecte votre GPU NVIDIA (installe PyTorch CUDA, sinon PyTorch CPU), installe tous les paquets dans le Python intégré de CloudCompare, copie les fichiers du plugin (y compris `LICENSE.txt`) et enregistre TreeAIBox. Redémarrez CloudCompare une fois terminé, puis lancez **TreeAIBox** depuis la barre d'outils du plugin Python.
+L'installateur détecte CloudCompare et votre GPU NVIDIA (installe PyTorch CUDA, sinon PyTorch CPU), crée un environnement isolé dans votre dossier utilisateur (`%LOCALAPPDATA%\TreeAIBox`), installe tous les paquets et le PyQt6 correspondant, copie les fichiers du plugin (y compris `LICENSE.txt`) et pointe CloudCompare vers cet environnement automatiquement. Comme tout réside dans votre dossier utilisateur plutôt que dans CloudCompare, une mise à jour de CloudCompare ne le perturbe pas. Redémarrez CloudCompare une fois terminé, puis lancez **TreeAIBox** depuis la barre d'outils du plugin Python.
 
 ### 🍎 macOS
 
@@ -425,7 +442,24 @@ L'installateur détecte CloudCompare, détecte votre GPU NVIDIA (installe PyTorc
 
 Pointez ensuite CloudCompare vers l'environnement affiché via **Plugins → Python Plugin → Show Settings → « local »**, et enregistrez `TreeAIBox.py`.
 
-> **Remarque :** L'installateur Windows est généré à partir du script NSIS `CloudCompare_Python_Plugin.nsi`, que vous pouvez modifier pour personnaliser les chemins ou les versions des paquets.
+> **Remarque pour les mainteneurs :** Il existe deux chemins d'installation indépendants :
+>
+> - L'**installateur Windows** est le `.exe`, **compilé** à partir du script NSIS `CloudCompare_Python_Plugin.nsi`. Modifier le `.nsi` ne change **pas** le `.exe` tant que vous ne le recompilez pas (`makensis CloudCompare_Python_Plugin.nsi`) ; les utilisateurs n'exécutent que le `.exe`.
+> - Le chemin **macOS/Linux/avancé** exécute directement `install.py` — un script Python autonome, **sans étape de compilation**.
+>
+> Ces deux chemins sont **indépendants** : chacun a sa propre logique (par ex. tous deux détectent séparément la version de Qt de CloudCompare). Modifier `install.py` n'exige donc jamais de recompiler le `.exe`, et modifier le `.nsi` n'affecte jamais `install.py`. Le `.exe` compilé est distribué via les [Releases](https://github.com/NRCan/TreeAIBox/releases), et non versionné dans le dépôt.
+
+### 🗑️ Désinstallation
+
+La désinstallation supprime l'environnement et les fichiers du plugin TreeAIBox et rétablit le Python intégré de CloudCompare. Seul l'enregistrement propre à TreeAIBox est retiré — les autres scripts enregistrés ne sont pas touchés, et vos réglages CloudCompare restent intacts. **Fermez d'abord CloudCompare.**
+
+- **Windows** — désinstallez-le comme tout programme : **Paramètres → Applications → TreeAIBox Plugin for CloudCompare → Désinstaller** (ou exécutez `Uninstall.exe` dans `%LOCALAPPDATA%\TreeAIBox`). Si vous ne le trouvez pas, exécutez le script autonome `uninstall_windows.ps1` (clic droit → **Exécuter avec PowerShell**).
+- **macOS / Linux / avancé (tout système)** — exécutez le moteur d'installation avec `--uninstall` :
+  ```bash
+  "<python-de-CloudCompare>" install.py --uninstall
+  ```
+
+Redémarrez CloudCompare ensuite pour appliquer.
 
 ## ▶️ Utilisation
 

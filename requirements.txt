@@ -8,8 +8,12 @@
 # these into an isolated virtual environment that matches CloudCompare's
 # embedded Python version.
 
-PyQt6==6.9.1
-PyQt6-WebEngine==6.9.0
+# NOTE: PyQt6 / PyQt6-WebEngine are intentionally NOT listed here.
+# Their bundled Qt runtime must match the Qt version CloudCompare itself ships
+# (same minor series, or QtWebEngine/styling can glitch), which differs per
+# install. install.py detects CloudCompare's Qt and installs the matching PyQt6
+# series automatically. See install.py (install_pyqt / detect_cc_qt).
+
 requests==2.32.4
 numpy==1.26.4
 numpy_indexed==0.3.7
