@@ -108,7 +108,7 @@ Then point CloudCompare at the printed environment via **Plugins → Python Plug
 
 Uninstalling removes the TreeAIBox environment and plugin files and reverts CloudCompare to its own embedded Python. It only removes TreeAIBox's own registration — any other registered scripts are left untouched, and your CloudCompare settings stay intact. **Close CloudCompare first.**
 
-- **Windows** — uninstall it like any program: **Settings → Apps → TreeAIBox Plugin for CloudCompare → Uninstall** (or run `Uninstall.exe` in `%LOCALAPPDATA%\TreeAIBox`). If you cannot find it, run the standalone script `uninstall_windows.ps1` (right-click → **Run with PowerShell**).
+- **Windows** — uninstall it like any program: **Settings → Apps → TreeAIBox Plugin for CloudCompare → Uninstall** (or run `Uninstall.exe` in `%LOCALAPPDATA%\TreeAIBox`).
 - **macOS / Linux / advanced (any OS)** — run the installer engine with `--uninstall`:
   ```bash
   "<CloudCompare-python>" install.py --uninstall
@@ -453,7 +453,7 @@ Pointez ensuite CloudCompare vers l'environnement affiché via **Plugins → Pyt
 
 La désinstallation supprime l'environnement et les fichiers du plugin TreeAIBox et rétablit le Python intégré de CloudCompare. Seul l'enregistrement propre à TreeAIBox est retiré — les autres scripts enregistrés ne sont pas touchés, et vos réglages CloudCompare restent intacts. **Fermez d'abord CloudCompare.**
 
-- **Windows** — désinstallez-le comme tout programme : **Paramètres → Applications → TreeAIBox Plugin for CloudCompare → Désinstaller** (ou exécutez `Uninstall.exe` dans `%LOCALAPPDATA%\TreeAIBox`). Si vous ne le trouvez pas, exécutez le script autonome `uninstall_windows.ps1` (clic droit → **Exécuter avec PowerShell**).
+- **Windows** — désinstallez-le comme tout programme : **Paramètres → Applications → TreeAIBox Plugin for CloudCompare → Désinstaller** (ou exécutez `Uninstall.exe` dans `%LOCALAPPDATA%\TreeAIBox`).
 - **macOS / Linux / avancé (tout système)** — exécutez le moteur d'installation avec `--uninstall` :
   ```bash
   "<python-de-CloudCompare>" install.py --uninstall
