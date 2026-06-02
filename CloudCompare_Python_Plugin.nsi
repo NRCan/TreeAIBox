@@ -45,8 +45,7 @@ Var PluginDir       ; where plugin files are copied
 Var CCPathText
 Var CCPathFound
 Var HasNvidiaGPU
-Var QtSeries
-Var QtNext
+Var QtVersion
 Var IsInstalled     ; "1" if a previous TreeAIBox install was detected
 Var ReinstallRadio
 Var UninstallRadio
@@ -344,29 +343,32 @@ Function CCPathSelectionLeave
     Abort
 FunctionEnd
 
-; ---- Detect CloudCompare's Qt minor series (match PyQt6 to it) --------------
+; ---- Detect CloudCompare's exact Qt version (pin PySide6 to it) ------------
+; PySide6 X.Y.Z bundles Qt X.Y.Z, so we read the full major.minor.patch from
+; Qt6Core.dll and install that exact PySide6 release.
 Function DetectQtVersion
     Push $R0
     Push $R1
     Push $R2
-    StrCpy $QtSeries ""
+    Push $R3
+    StrCpy $QtVersion ""
     IfFileExists "$CCPath\Qt6Core.dll" 0 QtFallback
     GetDLLVersion "$CCPath\Qt6Core.dll" $R0 $R1
-    IntOp $R2 $R0 >> 16
-    IntOp $R1 $R0 & 0x0000FFFF
+    ; $R0 high dword = (major<<16)|minor ; $R1 low dword = (patch<<16)|build
+    IntOp $R2 $R0 >> 16          ; major
+    IntOp $R3 $R0 & 0x0000FFFF   ; minor
+    IntOp $R0 $R1 >> 16          ; patch
     ${If} $R2 == ""
         Goto QtFallback
     ${EndIf}
-    StrCpy $QtSeries "$R2.$R1"
-    IntOp $R1 $R1 + 1
-    StrCpy $QtNext "$R2.$R1"
-    DetailPrint "CloudCompare Qt detected: $QtSeries.x (pinning PyQt6 to >=$QtSeries,<$QtNext)"
+    StrCpy $QtVersion "$R2.$R3.$R0"
+    DetailPrint "CloudCompare Qt detected: $QtVersion (pinning PySide6 to $QtVersion)"
     Goto QtDone
     QtFallback:
-    StrCpy $QtSeries "6.8"
-    StrCpy $QtNext "6.9"
-    DetailPrint "Could not read Qt6Core.dll version; using fallback PyQt6 $QtSeries.x"
+    StrCpy $QtVersion "6.8.3"
+    DetailPrint "Could not read Qt6Core.dll version; using fallback PySide6 $QtVersion"
     QtDone:
+    Pop $R3
     Pop $R2
     Pop $R1
     Pop $R0
@@ -417,9 +419,10 @@ Section "Install TreeAIBox (user)" SecInstall
     ${EndIf}
     FileWrite $0 'if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%$\r$\n'
 
-    ; PyQt6 matched to CloudCompare's Qt (quoted: < and > are batch redirection).
-    FileWrite $0 'echo Installing PyQt6 matched to Qt $QtSeries.x ...$\r$\n'
-    FileWrite $0 '"$VenvPython" -m pip install --force-reinstall "PyQt6>=$QtSeries,<$QtNext" "PyQt6-WebEngine>=$QtSeries,<$QtNext"$\r$\n'
+    ; PySide6 pinned to CloudCompare's exact Qt version (PySide6 X.Y.Z = Qt X.Y.Z).
+    ; PySide6-Addons provides QtSvgWidgets used by the network-diagram view.
+    FileWrite $0 'echo Installing PySide6 matched to Qt $QtVersion ...$\r$\n'
+    FileWrite $0 '"$VenvPython" -m pip install --force-reinstall "PySide6==$QtVersion" "PySide6-Addons==$QtVersion"$\r$\n'
     FileWrite $0 'if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%$\r$\n'
 
     FileWrite $0 'echo Installing other packages...$\r$\n'
@@ -444,8 +447,8 @@ Section "Install TreeAIBox (user)" SecInstall
     SetOverwrite on
     File /oname=TreeAIBox.py "TreeAIBox.py"
     File /oname=model_zoo.json "model_zoo.json"
-    File /oname=treeaibox_ui.html "treeaibox_ui.html"
     File /oname=dl_visualization.svg "dl_visualization.svg"
+    File /oname=dl_visualization_qt.svg "dl_visualization_qt.svg"
     File /oname=LICENSE.txt "LICENSE.txt"
 
     CreateDirectory "$PluginDir\img"

@@ -2,7 +2,7 @@
 
 # <img src="https://github.com/NRCan/TreeAIBox/blob/b0918d50b1343d62e1b518c29cd50d38f801b359/treeaibox-header.bmp" alt="treeaibox_logo" width="60"/> TreeAIBox CloudCompare Plugin
 
-A CloudCompare Python plugin providing a unified web-style GUI for a suite of LiDAR processing modules targeting forest and tree analysis.
+A CloudCompare Python plugin providing a unified GUI for a suite of LiDAR processing modules targeting forest and tree analysis.
 
 It enables forestry practitioners and researchers to interactively process 3D LiDAR data within the open-source CloudCompare software.
 
@@ -42,8 +42,8 @@ TreeAIBox brings together four core LiDAR-processing workflows in a single GUI:
 - **GPU acceleration toggle**  
   Runs on either GPU (CUDA) or CPU for flexibility.
   
-- **Web-style UI framework**  
-  Features resizable windows and modular UI components.
+- **Native Qt UI framework**  
+  Features resizable windows and modular UI components built on PySide6.
   
 - **Interactive parameter controls**  
   Allow certain result customization using adjustable parameters.
@@ -67,7 +67,7 @@ CloudCompare ships its **own embedded Python**, so you do **not** need to instal
 2. Download **`TreeAIBox_Plugin_Installer.exe`** from the [releases page](https://github.com/NRCan/TreeAIBox/releases).
 3. **Double-click** it and follow the prompts — **no administrator rights needed**.
 
-The installer auto-detects CloudCompare and your NVIDIA GPU (installs CUDA PyTorch, otherwise CPU PyTorch), builds an isolated environment in your user folder (`%LOCALAPPDATA%\TreeAIBox`), installs all packages and the matching PyQt6, copies the plugin files (including `LICENSE.txt`), and points CloudCompare at the environment automatically. Because everything lives in your user folder rather than inside CloudCompare, it is not disturbed when CloudCompare is upgraded. Restart CloudCompare when it finishes, then launch **TreeAIBox** from the Python plugin toolbar.
+The installer auto-detects CloudCompare and your NVIDIA GPU (installs CUDA PyTorch, otherwise CPU PyTorch), builds an isolated environment in your user folder (`%LOCALAPPDATA%\TreeAIBox`), installs all packages and the matching PySide6 (Qt) version, copies the plugin files (including `LICENSE.txt`), and points CloudCompare at the environment automatically. Because everything lives in your user folder rather than inside CloudCompare, it is not disturbed when CloudCompare is upgraded. Restart CloudCompare when it finishes, then launch **TreeAIBox** from the Python plugin toolbar.
 
 ### 🍎 macOS
 
@@ -287,14 +287,16 @@ TreeAIBox-main
 │   CloudCompare_Python_Plugin.nsi                                  # Configuration of the plugin installer
 │   treeaibox-header.bmp                                            # Installer icon
 │   treeaibox-welcome.bmp                                           # Installer icon
-│   dl_visualization.svg                                            # The main DL network structure illustration
+│   dl_visualization.svg                                            # The DL network structure diagram (source)
+│   dl_visualization_qt.svg                                         # Qt-compatible diagram (CSS inlined; used by the UI)
+│   install.py                                                      # Cross-platform installer engine (macOS/Linux/advanced)
+│   requirements.txt                                                # Pinned Python dependencies
 │   LICENSE.txt                                                     # License file
 │   model_zoo.json                                                  # List of available trained DL model file names
 │   README.md                                                       # README
 │   TODO.md                                                         # To-do list
-│   TreeAIBox.py                                                    # Main python program of TreeAIBox
+│   TreeAIBox.py                                                    # Main python program of TreeAIBox (native PySide6 UI)
 │   treeaibox_logo.ico                                              # Plugin logo
-│   treeaibox_ui.html                                               # Main GUI (web view)
 ├───img                                                             # Icons and images used by the plugin GUI
 └───modules                                                         # Submodules of TreeAIBox
     ├───filter                                                      # TreeFiltering and WoodCls modules
@@ -348,7 +350,7 @@ Developed by Zhouxin Xi, tested by Charumitha Selvaraj
 <a id="plugin-treeaibox-pour-cloudcompare"></a>
 # <img src="https://github.com/user-attachments/assets/2ac22555-917d-45ab-873d-120618e66e76" alt="treeaibox_logo" width="32"/> Plugin TreeAIBox pour CloudCompare
 
-Un plugin Python pour CloudCompare offrant une interface graphique de style web unifiée pour une suite de modules de traitement LiDAR dédiés à l’analyse forestière et arboricole.
+Un plugin Python pour CloudCompare offrant une interface graphique unifiée pour une suite de modules de traitement LiDAR dédiés à l’analyse forestière et arboricole.
 
 Il permet aux praticiens et aux chercheurs forestiers de traiter de manière interactive des données LiDAR 3D au sein du logiciel open source CloudCompare.
 
@@ -387,8 +389,8 @@ TreeAIBox regroupe quatre flux de travail LiDAR essentiels dans une seule interf
 - **Bascule d’accélération GPU**  
   Exécution sur GPU (CUDA) ou CPU pour plus de flexibilité.
 
-- **Cadre UI de type web**  
-  Fenêtres redimensionnables et composants UI modulaires.
+- **Cadre UI Qt natif**  
+  Fenêtres redimensionnables et composants UI modulaires basés sur PySide6.
 
 - **Contrôles interactifs de paramètres**  
   Personnalisation des résultats via des paramètres ajustables.
@@ -412,7 +414,7 @@ CloudCompare embarque **son propre Python intégré** : vous n'avez donc **pas**
 2. Téléchargez **`TreeAIBox_Plugin_Installer.exe`** depuis la [page des releases](https://github.com/NRCan/TreeAIBox/releases).
 3. **Double-cliquez** dessus et suivez les instructions — **aucun droit administrateur requis**.
 
-L'installateur détecte CloudCompare et votre GPU NVIDIA (installe PyTorch CUDA, sinon PyTorch CPU), crée un environnement isolé dans votre dossier utilisateur (`%LOCALAPPDATA%\TreeAIBox`), installe tous les paquets et le PyQt6 correspondant, copie les fichiers du plugin (y compris `LICENSE.txt`) et pointe CloudCompare vers cet environnement automatiquement. Comme tout réside dans votre dossier utilisateur plutôt que dans CloudCompare, une mise à jour de CloudCompare ne le perturbe pas. Redémarrez CloudCompare une fois terminé, puis lancez **TreeAIBox** depuis la barre d'outils du plugin Python.
+L'installateur détecte CloudCompare et votre GPU NVIDIA (installe PyTorch CUDA, sinon PyTorch CPU), crée un environnement isolé dans votre dossier utilisateur (`%LOCALAPPDATA%\TreeAIBox`), installe tous les paquets et la version de PySide6 (Qt) correspondante, copie les fichiers du plugin (y compris `LICENSE.txt`) et pointe CloudCompare vers cet environnement automatiquement. Comme tout réside dans votre dossier utilisateur plutôt que dans CloudCompare, une mise à jour de CloudCompare ne le perturbe pas. Redémarrez CloudCompare une fois terminé, puis lancez **TreeAIBox** depuis la barre d'outils du plugin Python.
 
 ### 🍎 macOS
 
@@ -629,14 +631,16 @@ TreeAIBox-main
 │   CloudCompare_Python_Plugin.nsi                  # Configuration de l’installateur
 │   treeaibox-header.bmp                            # Icône d’installation
 │   treeaibox-welcome.bmp                           # Icône d’installation
-│   dl_visualization.svg                            # Illustration de la structure DL principale
+│   dl_visualization.svg                            # Diagramme de la structure du réseau DL (source)
+│   dl_visualization_qt.svg                         # Diagramme compatible Qt (CSS intégré ; utilisé par l’UI)
+│   install.py                                      # Moteur d’installation multiplateforme (macOS/Linux/avancé)
+│   requirements.txt                                # Dépendances Python épinglées
 │   LICENSE.txt                                     # Fichier de licence
 │   model_zoo.json                                  # Liste des modèles DL disponibles
 │   README.md                                       # README
 │   TODO.md                                         # Liste de tâches
-│   TreeAIBox.py                                    # Programme Python principal
+│   TreeAIBox.py                                    # Programme Python principal (UI native PySide6)
 │   treeaibox_logo.ico                              # Logo du plugin
-│   treeaibox_ui.html                               # Interface principale (vue web)
 ├───img                                             # Icônes et images de l’interface
 └───modules                                         # Sous-modules de TreeAIBox
     ├───filter                                      # TreeFiltering et WoodCls

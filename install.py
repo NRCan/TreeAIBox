@@ -30,15 +30,15 @@ Usage
 -----
     python install.py                      # auto-detect everything
     python install.py --gpu cpu            # force CPU torch
-    python install.py --qt 6.8             # force PyQt6 Qt series (else auto)
+    python install.py --qt 6.8.3           # force exact PySide6/Qt version (else auto)
     python install.py --cc-python <path>   # point at CloudCompare's python
     python install.py --env <dir>          # choose where the venv is created
     python install.py --recreate           # delete & rebuild the venv
     python install.py --uninstall          # remove the env + CloudCompare setting
 
-PyQt6 is matched to the Qt that CloudCompare ships (same minor series) so the
-plugin's web-based GUI renders correctly; the Qt version is auto-detected from
-CloudCompare's native Qt library.
+The GUI is built from native PySide6 widgets. PySide6 is pinned to CloudCompare's
+EXACT Qt version (auto-detected from its native Qt library) so the plugin's Qt is
+identical to the host's and renders correctly inside CloudCompare's process.
 
 Run it with any Python 3 you have; it only orchestrates subprocesses. The venv
 itself is built from CloudCompare's embedded Python so the version always
@@ -61,11 +61,13 @@ TORCHAUDIO_VERSION = "2.5.1"
 CUDA_INDEX = "https://download.pytorch.org/whl/cu121"
 CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 
-# PyQt6 is installed to match the Qt that CloudCompare itself ships, so the
-# plugin's bundled Qt stays on the same minor series as the host and avoids
-# QtWebEngine / styling glitches. The series is auto-detected from CloudCompare's
-# native Qt library (see detect_cc_qt); this is the fallback when detection fails.
-DEFAULT_QT_SERIES = "6.8"
+# The GUI uses PySide6, whose bundled Qt tracks the exact Qt version it is
+# numbered after (PySide6 X.Y.Z ships Qt X.Y.Z). We install the PySide6 release
+# matching the Qt that CloudCompare itself ships, so the plugin's Qt is identical
+# to the host's and native widgets render correctly in-process. The version is
+# auto-detected from CloudCompare's native Qt library (see detect_cc_qt); this is
+# the fallback when detection fails.
+DEFAULT_QT_VERSION = "6.8.3"
 
 HERE = Path(__file__).resolve().parent
 REQUIREMENTS = HERE / "requirements.txt"
@@ -206,8 +208,8 @@ def detect_cc_qt(cc_python: Path) -> str | None:
     """Return CloudCompare's native Qt version (e.g. '6.8.3'), or None.
 
     CloudCompare bundles Qt as a native library next to its executable. We read
-    that library's version so the plugin's PyQt6 (which ships its own Qt) can be
-    pinned to the same minor series and avoid a host-vs-binding Qt skew.
+    that library's version so PySide6 can be pinned to the exact same Qt version,
+    making the plugin's Qt identical to the host's.
     """
     # cc_python is .../plugins/Python/python(.exe); the app dir is a few levels up.
     app_dir = cc_python.parent.parent.parent  # .../CloudCompare (win) or Contents
@@ -234,12 +236,6 @@ def detect_cc_qt(cc_python: Path) -> str | None:
                     if v:
                         return v
     return None
-
-
-def qt_series(version: str) -> str:
-    """'6.8.3' -> '6.8' (the minor series we pin PyQt6 to)."""
-    parts = version.split(".")
-    return ".".join(parts[:2]) if len(parts) >= 2 else version
 
 
 def default_env_dir() -> Path:
@@ -345,24 +341,18 @@ def install_torch(py: Path, gpu_mode: str) -> None:
         pip(py, "install", "--upgrade", "--index-url", CPU_INDEX, *trio)
 
 
-def install_pyqt(py: Path, series: str) -> None:
-    """Install PyQt6 + PyQt6-WebEngine constrained to a Qt minor series.
+def install_pyside(py: Path, qt_version: str) -> None:
+    """Install PySide6 pinned to CloudCompare's exact Qt version.
 
-    e.g. series '6.8' -> PyQt6>=6.8,<6.9, which pulls the matching 6.8.x Qt
-    runtime (PyQt6-Qt6, PyQt6-WebEngine-Qt6). Pinning the *binding* package by
-    series lets pip pick the newest patch whose bundled Qt is still on that
-    minor, which is what we want to match CloudCompare's host Qt.
+    PySide6 X.Y.Z bundles Qt X.Y.Z, so pinning to the host's Qt makes the
+    plugin's Qt identical to CloudCompare's, which is required for native widgets
+    (and QtSvgWidgets) to work inside CloudCompare's process. PySide6-Addons
+    provides QtSvgWidgets used by the network-diagram view.
     """
-    try:
-        major, minor = (int(x) for x in series.split(".")[:2])
-        nxt = f"{major}.{minor + 1}"
-        spec_qt = f"PyQt6>={series},<{nxt}"
-        spec_web = f"PyQt6-WebEngine>={series},<{nxt}"
-    except ValueError:
-        # Unrecognized series string; fall back to unconstrained.
-        spec_qt, spec_web = "PyQt6", "PyQt6-WebEngine"
-    print(f"[*] Installing PyQt6 matched to Qt {series}.x ...")
-    pip(py, "install", "--upgrade", spec_qt, spec_web)
+    spec = f"PySide6=={qt_version}"
+    addons = f"PySide6-Addons=={qt_version}"
+    print(f"[*] Installing PySide6 matched to CloudCompare Qt {qt_version} ...")
+    pip(py, "install", "--upgrade", spec, addons)
 
 
 def verify(py: Path) -> bool:
@@ -371,7 +361,7 @@ def verify(py: Path) -> bool:
 import importlib, sys
 mods = ["numpy","requests","sklearn","skimage","timm","numpy_indexed",
         "numpy_groupies","circle_fit","cut_pursuit_py",
-        "PyQt6.QtCore","PyQt6.QtWebEngineWidgets","torch","torchvision"]
+        "PySide6.QtWidgets","PySide6.QtSvgWidgets","torch","torchvision"]
 ok = True
 for m in mods:
     try:
@@ -387,8 +377,9 @@ try:
 except Exception:
     pass
 try:
-    from PyQt6.QtCore import QT_VERSION_STR, PYQT_VERSION_STR
-    print("  PyQt6", PYQT_VERSION_STR, "| bundled Qt:", QT_VERSION_STR)
+    from PySide6 import __version__ as _pv
+    from PySide6.QtCore import qVersion
+    print("  PySide6", _pv, "| bundled Qt:", qVersion())
 except Exception:
     pass
 sys.exit(0 if ok else 1)
@@ -462,7 +453,7 @@ def main() -> None:
     ap.add_argument("--base-python", help="Python used to create the venv (defaults to CloudCompare's python so the version matches).")
     ap.add_argument("--env", help="Directory for the virtual environment (default: per-OS user data dir).")
     ap.add_argument("--gpu", choices=["auto", "cuda", "cpu"], default="auto", help="torch build to install (default: auto-detect NVIDIA GPU).")
-    ap.add_argument("--qt", default="auto", help="Qt minor series for PyQt6 (e.g. 6.8). Default 'auto' matches CloudCompare's bundled Qt.")
+    ap.add_argument("--qt", default="auto", help="Exact Qt version for PySide6 (e.g. 6.8.3). Default 'auto' matches CloudCompare's bundled Qt.")
     ap.add_argument("--recreate", action="store_true", help="Delete and rebuild the venv from scratch.")
     ap.add_argument("--uninstall", action="store_true", help="Remove the TreeAIBox environment and CloudCompare settings, then exit.")
     ap.add_argument("--no-verify", action="store_true", help="Skip the post-install import check.")
@@ -504,26 +495,26 @@ def main() -> None:
         gpu_mode = "cuda" if has_nvidia_gpu() else "cpu"
     print(f"[*] torch build         : {'CUDA (cu121)' if gpu_mode == 'cuda' and sys.platform != 'darwin' else 'default/CPU+MPS' if sys.platform == 'darwin' else 'CPU'}")
 
-    # Match PyQt6 to CloudCompare's bundled Qt minor series.
+    # Pin PySide6 to CloudCompare's EXACT Qt version (PySide6 tracks Qt exactly).
     if args.qt != "auto":
-        qt_ser = qt_series(args.qt)
-        print(f"[*] Qt series (PyQt6)   : {qt_ser}.x  (forced via --qt)")
+        qt_ver = args.qt
+        print(f"[*] PySide6 / Qt        : {qt_ver}  (forced via --qt)")
     else:
         cc_qt = detect_cc_qt(cc_python)
         if cc_qt:
-            qt_ser = qt_series(cc_qt)
-            print(f"[*] Qt series (PyQt6)   : {qt_ser}.x  (matches CloudCompare Qt {cc_qt})")
+            qt_ver = cc_qt
+            print(f"[*] PySide6 / Qt        : {qt_ver}  (matches CloudCompare)")
         else:
-            qt_ser = DEFAULT_QT_SERIES
-            print(f"[!] Could not detect CloudCompare's Qt; using fallback {qt_ser}.x. "
-                  f"If the GUI misbehaves, re-run with --qt <series> (check Qt6Core "
-                  f"version in CloudCompare's folder).")
+            qt_ver = DEFAULT_QT_VERSION
+            print(f"[!] Could not detect CloudCompare's Qt; using fallback {qt_ver}. "
+                  f"If the GUI misbehaves, re-run with --qt <X.Y.Z> matching the "
+                  f"Qt6Core version in CloudCompare's folder.")
     print(f"[*] Environment dir     : {env_dir}")
 
     py = create_venv(base_python, env_dir, args.recreate)
     pip(py, "install", "--upgrade", "pip")
     install_torch(py, gpu_mode)
-    install_pyqt(py, qt_ser)
+    install_pyside(py, qt_ver)
     print("[*] Installing remaining dependencies from requirements.txt...")
     pip(py, "install", "-r", str(REQUIREMENTS))
 
