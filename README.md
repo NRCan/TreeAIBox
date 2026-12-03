@@ -133,6 +133,10 @@ Then select a point cloud, pick your module tab, choose/download a model, adjust
 
 When isolating ALS individual trees, set an appropriate voxel resolution (e.g., 0.8 m horizontal by 2.0 m vertical) to optimize tree detection on TreeisoNet.
 
+## ⌨️ Command line
+
+The `treeaibox` command runs the new SAM 2.1-based models on LAS/LAZ files without CloudCompare, and `treeaibox test` checks every one of them on the small clouds in `examples/data`. See [docs/cli.md](docs/cli.md).
+
 ## ⚙️ Configuration
 
 - **`model_zoo.json`** lists available model names.  
@@ -295,14 +299,18 @@ TreeAIBox-main
 │   LICENSE.txt                                                     # License file
 │   README.md                                                       # README
 │   TODO.md                                                         # To-do list
+├───docs                                                            # Documentation pages
+├───examples                                                        # Small example clouds for `treeaibox test`
 ├───tests                                                           # Package checks (pytest)
 └───src
     └───treeaibox                                                   # The Python package
         │   cc_plugin.py                                            # CloudCompare entry point (adds TreeAIBox to the Plugins list)
+        │   cli.py                                                  # The `treeaibox` command
         │   gui.py                                                  # Main program of TreeAIBox (native PySide6 UI)
         │   model_zoo.json                                          # List of available trained DL model file names
         │   dl_visualization_qt.svg                                 # Qt-compatible diagram (CSS inlined; used by the UI)
         ├───img                                                     # Icons and images used by the plugin GUI
+        ├───sam3d                                                   # SAM 2.1-based models: networks, inference, one settings file per model
         ├───filter                                                  # TreeFiltering and WoodCls modules
         │       componentFilter.py                                  # Functions of filtering tree layer, branch, and stem components
         │       createDTM.py                                        # Functions of creating DTM grid points based on the filtered tree and ground layers
@@ -479,6 +487,10 @@ Sélectionnez ensuite un nuage de points, choisissez l’onglet du module souhai
 
 Lors du traitement des données ALS, définissez une résolution de voxel appropriée (par exemple, 0,8 m horizontal sur 2,0 m vertical) pour optimiser la détection des arbres.
 
+## ⌨️ Ligne de commande
+
+La commande `treeaibox` exécute les nouveaux modèles basés sur SAM 2.1 sur des fichiers LAS/LAZ sans CloudCompare, et `treeaibox test` vérifie chacun d'eux sur les petits nuages de `examples/data`. Voir [docs/cli.md](docs/cli.md) (en anglais).
+
 ## ⚙️ Configuration
 
 * **`model_zoo.json`** liste les noms de modèles disponibles.
@@ -640,14 +652,18 @@ TreeAIBox-main
 │   LICENSE.txt                                     # Fichier de licence
 │   README.md                                       # README
 │   TODO.md                                         # Liste de tâches
+├───docs                                            # Pages de documentation
+├───examples                                        # Petits nuages d’exemple pour `treeaibox test`
 ├───tests                                           # Vérifications du paquet (pytest)
 └───src
     └───treeaibox                                   # Le paquet Python
         │   cc_plugin.py                            # Point d’entrée CloudCompare (ajoute TreeAIBox à la liste Plugins)
+        │   cli.py                                  # La commande `treeaibox`
         │   gui.py                                  # Programme principal (UI native PySide6)
         │   model_zoo.json                          # Liste des modèles DL disponibles
         │   dl_visualization_qt.svg                 # Diagramme compatible Qt (CSS intégré ; utilisé par l’UI)
         ├───img                                     # Icônes et images de l’interface
+        ├───sam3d                                   # Modèles basés sur SAM 2.1 : réseaux, inférence, un fichier de réglages par modèle
         ├───filter                                  # TreeFiltering et WoodCls
         │       componentFilter.py                  # Filtrage des couches arbres/branches/tiges
         │       createDTM.py                        # Création de DTM à partir des couches filtrées
