@@ -11,9 +11,10 @@ installed against the old one. Installing straight into the embedded
 site-packages also needs admin rights on Windows and gets wiped by reinstalls.
 
 This script instead builds an **isolated virtual environment outside the app**,
-matching CloudCompare's embedded Python version, and installs all dependencies
-there. You then point CloudCompare at it once
-(plugins -> Python Plugin -> Show Settings -> "local" -> the env directory).
+matching CloudCompare's embedded Python version, and installs the TreeAIBox
+package with its dependencies there. You then point CloudCompare at it once
+(plugins -> Python Plugin -> Show Settings -> "local" -> the env directory);
+CloudCompare finds the plugin in that environment by itself.
 Because the env lives in user space, it:
   * needs no admin rights,
   * survives CloudCompare reinstalls/upgrades, and
@@ -54,10 +55,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Validated dependency versions (Python 3.12). Keep in sync with requirements.txt.
-TORCH_VERSION = "2.5.1"
-TORCHVISION_VERSION = "0.20.1"
-TORCHAUDIO_VERSION = "2.5.1"
+# Where the CUDA / CPU builds of torch come from. The torch version itself, like
+# every other validated version, is set in constraints.txt.
 CUDA_INDEX = "https://download.pytorch.org/whl/cu121"
 CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 
@@ -70,7 +69,7 @@ CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 DEFAULT_QT_VERSION = "6.8.3"
 
 HERE = Path(__file__).resolve().parent
-REQUIREMENTS = HERE / "requirements.txt"
+CONSTRAINTS = HERE / "constraints.txt"
 
 
 # --------------------------------------------------------------------------- #
@@ -324,52 +323,54 @@ def pip(py: Path, *args: str) -> None:
 
 
 def install_torch(py: Path, gpu_mode: str) -> None:
-    trio = [
-        f"torch=={TORCH_VERSION}",
-        f"torchvision=={TORCHVISION_VERSION}",
-        f"torchaudio=={TORCHAUDIO_VERSION}",
-    ]
+    """Install torch + torchvision at the versions constraints.txt names, from
+    the index that carries the right build for this machine. Only these two
+    wheels come from that index (--no-deps); their own dependencies are
+    installed from PyPI together with the package's."""
+    cmd = ["install", "--no-deps", "-c", str(CONSTRAINTS), "torch", "torchvision"]
     if sys.platform == "darwin":
         print("[*] Installing torch (macOS: default PyPI wheels, CPU + MPS)...")
-        pip(py, "install", "--upgrade", *trio)
-        return
-    if gpu_mode == "cuda":
+    elif gpu_mode == "cuda":
         print("[*] Installing CUDA torch (cu121)...")
-        pip(py, "install", "--upgrade", "--index-url", CUDA_INDEX, *trio)
+        cmd += ["--index-url", CUDA_INDEX]
     else:
         print("[*] Installing CPU torch...")
-        pip(py, "install", "--upgrade", "--index-url", CPU_INDEX, *trio)
+        cmd += ["--index-url", CPU_INDEX]
+    try:
+        pip(py, *cmd)
+    except subprocess.CalledProcessError:
+        sys.exit("[!] torch could not be installed. If pip reported no matching version, the "
+                 "torch release named in constraints.txt has no build for this Python; "
+                 "change the torch and torchvision lines there to one that does.")
 
 
-def install_pyside(py: Path, qt_version: str) -> None:
-    """Install PySide6 pinned to CloudCompare's exact Qt version.
+def install_package(py: Path, qt_version: str) -> None:
+    """Install TreeAIBox itself, its remaining dependencies, and PySide6.
 
-    PySide6 X.Y.Z bundles Qt X.Y.Z, so pinning to the host's Qt makes the
-    plugin's Qt identical to CloudCompare's, which is required for native widgets
-    (and QtSvgWidgets) to work inside CloudCompare's process. PySide6-Addons
-    provides QtSvgWidgets used by the network-diagram view.
+    PySide6 X.Y.Z bundles Qt X.Y.Z, so pinning it to the host's Qt makes the
+    plugin's Qt identical to CloudCompare's, which native widgets need to work
+    inside CloudCompare's process. torch is already installed and satisfies the
+    package's requirement, so pip leaves that build in place.
     """
-    spec = f"PySide6=={qt_version}"
-    addons = f"PySide6-Addons=={qt_version}"
-    print(f"[*] Installing PySide6 matched to CloudCompare Qt {qt_version} ...")
-    pip(py, "install", "--upgrade", spec, addons)
+    print(f"[*] Installing TreeAIBox with PySide6 {qt_version} (CloudCompare's Qt) ...")
+    pip(py, "install", "-c", str(CONSTRAINTS), f"PySide6=={qt_version}", f"{HERE}[gui]")
 
 
 def verify(py: Path) -> bool:
-    print("\n[*] Verifying imports in the new environment...")
+    print("\n[*] Verifying the new environment...")
     probe = r"""
-import importlib, sys
-mods = ["numpy","requests","sklearn","skimage","timm","numpy_indexed",
-        "numpy_groupies","circle_fit","cut_pursuit_py",
-        "PySide6.QtWidgets","PySide6.QtSvgWidgets","torch","torchvision"]
+import importlib, pkgutil, sys
+import treeaibox
 ok = True
-for m in mods:
+for m in pkgutil.walk_packages(treeaibox.__path__, "treeaibox."):
+    if m.name == "treeaibox.cc_plugin":  # needs pycc, which only exists inside CloudCompare
+        continue
     try:
-        importlib.import_module(m)
-        print("  OK  ", m)
+        importlib.import_module(m.name)
+        print("  OK  ", m.name)
     except Exception as e:
         ok = False
-        print("  FAIL", m, "->", type(e).__name__, str(e)[:120])
+        print("  FAIL", m.name, "->", type(e).__name__, str(e)[:120])
 try:
     import torch
     print("  torch", torch.__version__, "| cuda:", torch.cuda.is_available(),
@@ -442,13 +443,11 @@ def uninstall(env_dir: Path) -> None:
     except OSError:
         pass
     print("\nDone. Restart CloudCompare to apply.")
-    print("Note: the TreeAIBox plugin script registration (if any) is harmless once")
-    print("the files are gone; remove it via Python Plugin -> Register a script if desired.")
 
 
 # --------------------------------------------------------------------------- #
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Install TreeAIBox dependencies into an isolated venv.")
+    ap = argparse.ArgumentParser(description="Install TreeAIBox and its dependencies into an isolated venv.")
     ap.add_argument("--cc-python", help="Path to CloudCompare's embedded python (auto-detected if omitted).")
     ap.add_argument("--base-python", help="Python used to create the venv (defaults to CloudCompare's python so the version matches).")
     ap.add_argument("--env", help="Directory for the virtual environment (default: per-OS user data dir).")
@@ -465,8 +464,10 @@ def main() -> None:
         uninstall(env_dir)
         return
 
-    if not REQUIREMENTS.exists():
-        sys.exit(f"requirements.txt not found next to install.py ({REQUIREMENTS})")
+    for needed in (CONSTRAINTS, HERE / "pyproject.toml"):
+        if not needed.exists():
+            sys.exit(f"{needed.name} not found next to install.py ({needed}). "
+                     f"Run install.py from a complete copy of the TreeAIBox repository.")
 
     print("=" * 70)
     print(" TreeAIBox installer")
@@ -483,12 +484,6 @@ def main() -> None:
             print(f"[!] WARNING: base python is {b[0]}.{b[1]} but CloudCompare uses "
                   f"{cc_ver[0]}.{cc_ver[1]}. Compiled wheels must match CloudCompare's "
                   f"minor version or the plugin will fail to import.")
-
-    # torch only ships wheels for a window of Python versions; warn if outside it.
-    if cc_ver[:2] not in {(3, 9), (3, 10), (3, 11), (3, 12)} and sys.platform != "darwin":
-        print(f"[!] WARNING: torch {TORCH_VERSION} may not provide wheels for Python "
-              f"{cc_ver[0]}.{cc_ver[1]}. If install fails, bump TORCH_VERSION at the top "
-              f"of this script to a release that supports {cc_ver[0]}.{cc_ver[1]}.")
 
     gpu_mode = args.gpu
     if gpu_mode == "auto":
@@ -514,9 +509,7 @@ def main() -> None:
     py = create_venv(base_python, env_dir, args.recreate)
     pip(py, "install", "--upgrade", "pip")
     install_torch(py, gpu_mode)
-    install_pyside(py, qt_ver)
-    print("[*] Installing remaining dependencies from requirements.txt...")
-    pip(py, "install", "-r", str(REQUIREMENTS))
+    install_package(py, qt_ver)
 
     ok = True
     if not args.no_verify:
@@ -524,16 +517,17 @@ def main() -> None:
 
     print("\n" + "=" * 70)
     if ok:
-        print(" SUCCESS - dependencies installed.")
+        print(" SUCCESS - TreeAIBox installed.")
     else:
-        print(" Dependencies installed, but some imports FAILED (see above).")
+        print(" TreeAIBox installed, but some imports FAILED (see above).")
     print("=" * 70)
     print("\nNext step - point CloudCompare at this environment (one time):")
     print("  1. Launch CloudCompare.")
     print("  2. Menu: Plugins -> Python Plugin -> Show Settings.")
     print('  3. Choose "local" and select this folder:')
     print(f"        {env_dir}")
-    print("  4. Restart CloudCompare.")
+    print("  4. Restart CloudCompare. TreeAIBox is then listed in the Python")
+    print('     plugin\'s "Plugins" menu; there is no script to register.')
     print("\nNote: do NOT launch CloudCompare from a shell that has this venv")
     print("      'activated' (CloudCompare issue #2093). Just point it via the")
     print("      settings dialog above.")
