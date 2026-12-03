@@ -11,6 +11,9 @@ class), itc and treeoff (tree id, 0 = none). TreeLoc writes a text file with
 one "x y z" row per tree. A step that works on tree points or stem points
 selects them with the treefilter / stemcls field of its input, so it has to be
 given the output of the step that made that field.
+
+A model's weights are downloaded from the GitHub release the first time the
+model is used, into the folder the CloudCompare plugin uses.
 """
 import argparse
 import sys
@@ -18,28 +21,19 @@ import time
 from pathlib import Path
 
 import numpy as np
+import requests
 import torch
 
 from . import pointio, sam3d, storage
-from .sam3d import crownoff, semantic, treeloc
 
 # The order in which the steps feed each other. A sensor's pipeline is the
 # steps of this list that have a model for it.
 CHAIN = ("treefilter", "stemcls", "treeloc", "crownoff", "treeoff")
-FIELD = {"treefilter": "treefilter", "stemcls": "stemcls", "branchcls": "branchcls",
-         "crownoff": "itc", "treeoff": "treeoff"}
-NEEDS = {"tree": "treefilter", "stem": "stemcls"}      # the field that marks the points a model expects
 SENSORS = sorted({s["sensor"] for s in sam3d.SETTINGS.values()})
 
 
 class Problem(Exception):
     """Something the user can fix; shown without a traceback."""
-
-
-def _field(las, name):
-    if not pointio.has(las, name):
-        raise Problem(f"the input has no '{name}' field: run the {name} step first and pass its output file")
-    return np.asarray(las[name])
 
 
 def _progress(label):
@@ -48,52 +42,59 @@ def _progress(label):
     return show
 
 
+def _download(name, folder):
+    """Fetch the weights of model `name` from the release into `folder`."""
+    try:
+        storage.download(name, folder, _progress(f"downloading {name}.pth"))
+    except (OSError, requests.RequestException) as failure:
+        raise Problem(f"the weights of '{name}' are not in {folder} and could not be downloaded ({failure}); "
+                      f"get {storage.RELEASE}{name}.pth and put it there")
+    print(file=sys.stderr)
+
+
 def run_step(task, source, output, sensor=None, model=None, locations=None, models_dir=None, cpu=False):
-    """Run one step on the file `source`, write `output`, return a one-line result."""
+    """Run one step on the file `source`, write `output`, return (passed, one-line result)."""
     name = model or sam3d.find(task, sensor)
     if name not in sam3d.SETTINGS:
         raise Problem(f"unknown model '{name}'; see 'treeaibox models'")
-    settings = sam3d.SETTINGS[name]
-    if settings["task"] != task:
-        raise Problem(f"model '{name}' is a {settings['task']} model, not {task}")
+    if sam3d.SETTINGS[name]["task"] != task:
+        raise Problem(f"model '{name}' is a {sam3d.SETTINGS[name]['task']} model, not {task}")
 
+    folder = models_dir or storage.models_dir()
     las, xyz = pointio.read(source)
-    scope = settings["input"]
-    chosen = np.ones(len(xyz), bool) if scope == "all" else _field(las, NEEDS[scope]) == 2
-    if not chosen.any():
-        raise Problem(f"the input has no {scope} points ({NEEDS[scope]} == 2)")
-
+    seeds = None if locations is None else np.loadtxt(locations, comments="#", ndmin=2)[:, :3]
     device = torch.device("cpu" if cpu or not torch.cuda.is_available() else "cuda")
-    try:
-        net, _ = sam3d.load(name, models_dir or storage.models_dir(), device)
-    except FileNotFoundError as missing:
-        raise Problem(str(missing))
-    show = _progress(f"{task} ({name}, {int(chosen.sum()):,} {'' if scope == 'all' else scope + ' '}points, {device.type})")
-    started = time.time()
 
-    if settings["network"] == "semantic":
-        labels = np.ones(len(xyz), np.int32)
-        labels[chosen] = semantic.segment(xyz[chosen], settings, net, device, show)
-        pointio.write(las, output, **{FIELD[task]: labels})
-        result = f"{int((labels == 2).sum()):,} of {len(labels):,} points in class 2"
-        passed = 0 < (labels == 2).sum() < len(labels)
-    elif settings["network"] == "plan":
-        found = treeloc.locate(xyz[chosen], settings, net, device, show)
+    def run():
+        return sam3d.apply(name, folder, device, xyz, lambda field: las[field] if pointio.has(las, field) else None,
+                           seeds, _progress(f"{task} ({name}, {device.type})"))
+
+    started = time.time()
+    try:
+        try:
+            found = run()
+        except FileNotFoundError:        # the input is fine, only the weights are not here yet
+            _download(name, folder)
+            started = time.time()
+            found = run()
+    except sam3d.MissingInput as missing:
+        raise Problem(f"{source}: {missing}")
+
+    if task == "treeloc":
         np.savetxt(output, found, fmt="%.3f", header="x y z")
         result = f"{len(found)} tree locations"
         passed = len(found) > 0
     else:
-        if locations is None:
-            raise Problem(f"{task} needs the tree locations: --locations <file written by treeloc>")
-        seeds = np.loadtxt(locations, comments="#", ndmin=2)[:, :3]
-        stems = _field(las, "stemcls")[chosen] == 2 if settings["stem_prior"] else np.zeros(int(chosen.sum()), bool)
-        trees = np.zeros(len(xyz), np.int32)
-        trees[chosen] = crownoff.segment_trees(xyz[chosen], stems, seeds, settings, net, device, show)
-        pointio.write(las, output, **{FIELD[task]: trees})
-        unassigned = float(np.mean(trees[chosen] == 0))
-        result = f"{len(np.unique(trees[trees > 0]))} trees from {len(seeds)} locations, {unassigned:.1%} of the points unassigned"
-        passed = trees.max() > 0
-    print(f"\r  {task:<10} {name:<36} {result}  [{time.time() - started:.1f} s]" + " " * 20, file=sys.stderr)
+        pointio.write(las, output, **{sam3d.FIELD[task]: found})
+        if task in ("crownoff", "treeoff"):
+            tree_points = np.asarray(las[sam3d.NEEDS[sam3d.SETTINGS[name]["input"]]]) == 2
+            result = (f"{len(np.unique(found[found > 0]))} trees from {len(seeds)} locations, "
+                      f"{np.mean(found[tree_points] == 0):.1%} of the points unassigned")
+            passed = found.max() > 0
+        else:
+            result = f"{int((found == 2).sum()):,} of {len(found):,} points in class 2"
+            passed = 0 < (found == 2).sum() < len(found)
+    print(f"\r  {task:<10} {name}: {result}  [{time.time() - started:.1f} s]" + " " * 20, file=sys.stderr)
     return passed, result
 
 
@@ -155,11 +156,12 @@ def run_test(data_dir, out_dir, models_dir=None, cpu=False):
 
 def list_models(models_dir):
     folder = Path(models_dir or storage.models_dir())
-    print(f"{'model':<36} {'step':<10} {'sensor':<12} {'works on':<12} {'validation':<14} weights")
+    width = max(map(len, sam3d.SETTINGS))
+    print(f"{'model':<{width}} {'step':<10} {'sensor':<12} {'works on':<12} {'validation':<11} weights")
     for name, s in sam3d.SETTINGS.items():
         score = f"{s['validation']['metric']} {s['validation']['score']:.4g}"
-        present = "present" if (folder / f"{name}.pth").is_file() else "MISSING"
-        print(f"{name:<36} {s['task']:<10} {s['sensor']:<12} {s['input'] + ' points':<12} {score:<14} {present}")
+        present = "present" if (folder / f"{name}.pth").is_file() else "not downloaded"
+        print(f"{name:<{width}} {s['task']:<10} {s['sensor']:<12} {s['input'] + ' points':<12} {score:<11} {present}")
     print(f"\nweights folder: {folder}")
 
 
@@ -169,10 +171,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
 
     def shared(sub):
-        sub.add_argument("--models-dir", help="folder with the <model>.pth weight files (default: the plugin's model folder)")
+        sub.add_argument("--models-dir", help="folder with the <model>.pth weight files (default: the plugin's model folder, "
+                              "or the one named by the environment variable TREEAIBOX_MODELS)")
         sub.add_argument("--cpu", action="store_true", help="do not use the GPU")
 
-    shared(commands.add_parser("models", help="list the models and whether their weights are installed"))
+    shared(commands.add_parser("models", help="list the models and whether their weights are downloaded"))
 
     tasks = sorted({s["task"] for s in sam3d.SETTINGS.values()})
     for task in tasks:

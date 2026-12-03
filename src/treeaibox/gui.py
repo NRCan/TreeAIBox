@@ -1,7 +1,6 @@
 import sys
 import os
 import json
-import requests
 from pathlib import Path
 import numpy as np
 import torch
@@ -81,11 +80,6 @@ class WebInterface(QObject):
         self.model_json_path = os.path.join(self.current_directory, "model_zoo.json")
         with open(self.model_json_path, 'r') as f:
             self.model_names = json.load(f)
-
-        # Server path for models
-        # self.model_server_path = "http://xizhouxin.com/static/treeaibox/"
-        # self.model_server_path = "https://github.com/truebelief/TreeAIBox/releases/download/v1.0/"
-        self.model_server_path = "https://github.com/NRCan/TreeAIBox/releases/download/v1.0/"
 
         # Check CUDA availability
         self.is_cuda_available = torch.cuda.is_available()
@@ -176,47 +170,7 @@ class WebInterface(QObject):
     def downloadModel(self, model_name):
         """Download a model file from the server to local storage in a non-blocking way"""
 
-        # Set up the download in a worker thread
-        def download_task():
-            try:
-                url = f"{self.model_server_path}{model_name}.pth"
-                local_path = os.path.join(self.model_local_path, f"{model_name}.pth")
-
-                # If file exists, we'll overwrite it
-                # In a real application, you might want to add confirmation
-
-                # Create a temporary file first, in case download is interrupted
-                temp_path = local_path + ".temp"
-
-                response = requests.get(url, stream=True)
-                response.raise_for_status()
-
-                total_size = int(response.headers.get('content-length', 0))
-                downloaded = 0
-
-                with open(temp_path, 'wb') as file:
-                    for chunk in response.iter_content(chunk_size=8192):
-                        if chunk:
-                            file.write(chunk)
-                            downloaded += len(chunk)
-                            # Update progress
-                            if total_size > 0:
-                                percent = int((downloaded / total_size) * 100)
-                                self.progressUpdated.emit(percent)
-
-                # Rename the temp file to the target file once download is complete
-                if os.path.exists(local_path):
-                    os.remove(local_path)
-                os.rename(temp_path, local_path)
-
-                return True
-
-            except requests.exceptions.RequestException as e:
-                self.showNotification.emit(f"Failed to download model: {str(e)}", "error")
-                return False
-
-        # Create and configure the worker
-        worker = Worker(download_task)
+        worker = Worker(storage.download, model_name, self.model_local_path, self.progressUpdated.emit)
         worker.done.connect(lambda success, result:self._handle_download_result(success, result, model_name))
         worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error downloading model: {error}", "error"))
 
