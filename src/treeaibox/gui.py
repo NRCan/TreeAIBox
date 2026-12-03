@@ -28,24 +28,8 @@ except ImportError:
     print("Warning: PyCC not available. Some functionality will be limited.")
 
 
-# Add this helper class to process events during long operations
-class ProcessEvents:
-    def __init__(self, msec=100):
-        self.msec = msec
-        self.last_time = 0
-
-    def __call__(self, progress):
-        # Process events periodically to keep UI responsive
-        current_time = QApplication.instance().startTimer(0)
-        if current_time - self.last_time > self.msec:
-            QApplication.instance().processEvents()
-            self.last_time = current_time
-        return progress
-
-
 # Runs a time-consuming task in a background thread
 class Worker(QThread):
-    progressUpdated = Signal(int)
     done = Signal(bool, object)  # (success, result); QThread.finished still means "the thread has ended"
     errorOccurred = Signal(str)
 
@@ -58,17 +42,6 @@ class Worker(QThread):
 
     def run(self):
         try:
-            # Replace the progress_callback with our thread-safe version
-            if 'progress_callback' in self.kwargs:
-                original_callback = self.kwargs['progress_callback']
-
-                def thread_safe_callback(progress):
-                    self.progressUpdated.emit(progress)
-                    return original_callback(progress)
-
-                self.kwargs['progress_callback'] = thread_safe_callback
-
-            # Execute the task
             self.result = self.task_function(*self.args, **self.kwargs)
             self.done.emit(True, self.result)
         except Exception as e:
@@ -117,9 +90,6 @@ class WebInterface(QObject):
 
         # Variable to store the selected model
         self.selected_model = ""
-
-        # Create a process events helper
-        self.process_events = ProcessEvents()
 
         # Workers that are running right now
         self.workers = []
@@ -251,7 +221,6 @@ class WebInterface(QObject):
 
         # Create and configure the worker
         worker = Worker(download_task)
-        worker.progressUpdated.connect(self.progressUpdated)
         worker.done.connect(lambda success, result:self._handle_download_result(success, result, model_name))
         worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error downloading model: {error}", "error"))
 
@@ -358,9 +327,8 @@ class WebInterface(QObject):
                     if_bottom_only=if_bottom_only,
                     use_efficient="esegformer" in model_name,
                     use_cuda=use_gpu,
-                    progress_callback=self.process_events
+                    progress_callback=self.progressUpdated.emit
                 )
-                worker.progressUpdated.connect(self.progressUpdated)
                 worker.done.connect(
                     lambda success, labels: self._handle_compFilter_result(success, labels, pc, component_type))
                 worker.errorOccurred.connect(
@@ -590,9 +558,8 @@ class WebInterface(QObject):
                                 if_stem=if_stem,
                                 cutoff_thresh=cutoff_thresh,
                                 custom_resolution=np.array([custom_voxel_res_xy,custom_voxel_res_xy,custom_voxel_res_z]),
-                                progress_callback=self.process_events
+                                progress_callback=self.progressUpdated.emit
                                 )
-                worker.progressUpdated.connect(self.progressUpdated)
                 worker.done.connect(lambda success, preds:
                                         self._handle_treeLoc_result(success, preds, pc,if_stem,treefilter_ind,conf_thresh,max_gap,min_rad,nms_thresh))
                 worker.errorOccurred.connect(lambda error:
@@ -736,9 +703,8 @@ class WebInterface(QObject):
                                 max_gap=max_gap,
                                 min_rad=min_rad,
                                 nms_thresh=nms_thresh,
-                                progress_callback=self.process_events
+                                progress_callback=self.progressUpdated.emit
                                 )
-                worker.progressUpdated.connect(self.progressUpdated)
                 worker.done.connect(lambda success, pred_treelocs:
                                         self._handle_postRefineTreeLoc_result(success, pred_treelocs, pc))
                 worker.errorOccurred.connect(lambda error:
@@ -866,9 +832,8 @@ class WebInterface(QObject):
                                 model_path,
                                 use_cuda=use_gpu,
                                 custom_resolution=np.array([custom_voxel_res_xy,custom_voxel_res_xy,custom_voxel_res_z]),
-                                progress_callback=self.process_events
+                                progress_callback=self.progressUpdated.emit
                                 )
-                worker.progressUpdated.connect(self.progressUpdated)
                 worker.done.connect(lambda success, preds:
                                         self._handle_treeOff_result(success, preds, pc, treefilter_ind))
                 worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error in TreeOff processing: {error}","error"))
@@ -975,10 +940,9 @@ class WebInterface(QObject):
                                 stembase,
                                 min_res=resolution,
                                 max_isolated_distance=max_gap,
-                                progress_callback=self.process_events
+                                progress_callback=self.progressUpdated.emit
                                 )
 
-                worker.progressUpdated.connect(self.progressUpdated)
                 worker.done.connect(lambda success, preds:self._handle_stemClusterSP_result(success, preds, pc))
                 worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error in clustering stem points: {str(error)}", "error"))
 
@@ -1070,8 +1034,7 @@ class WebInterface(QObject):
                     # return itc
 
                 # Create and configure the worker
-                worker = Worker(init_cutpursuit,pcd_abg, min_res=resolution, K=K, reg_strength=reg_strength, progress_callback=self.process_events)
-                worker.progressUpdated.connect(self.progressUpdated)
+                worker = Worker(init_cutpursuit,pcd_abg, min_res=resolution, K=K, reg_strength=reg_strength, progress_callback=self.progressUpdated.emit)
                 worker.done.connect(lambda success, results:self._handle_crownClusterSP_result(success, results, pc,pcd_abg,treefilter_ind, stemoff_abg,resolution,max_gap))
                 worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error in clustering crowns to stems: {str(error)}", "error"))
 
@@ -1188,9 +1151,8 @@ class WebInterface(QObject):
                                 stem_id,
                                 model_path,
                                 use_cuda=use_gpu,
-                                progress_callback=self.process_events
+                                progress_callback=self.progressUpdated.emit
                                 )
-                worker.progressUpdated.connect(self.progressUpdated)
                 worker.done.connect(lambda success, preds: self._handle_crownoff_result(success, preds, pc,treefilter_ind))
                 worker.errorOccurred.connect(lambda error: self.showNotification.emit(f"Error in crownoff processing: {error}", "error"))
 
