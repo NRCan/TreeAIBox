@@ -52,7 +52,7 @@ TreeAIBox brings together four core LiDAR-processing workflows in a single GUI:
   Fully Python-based (except for pretrained model files); outputs include scalar fields, point clouds, and exportable files.
   
 - **Windows installer**  
-  Automatically installs required packages and registers the main script as a Python plugin.
+  Installs the TreeAIBox package and everything it needs into its own environment; CloudCompare then lists the plugin by itself.
 
 ## 🛠️ Installation
 
@@ -67,46 +67,47 @@ CloudCompare ships its **own embedded Python**, so you do **not** need to instal
 2. Download **`TreeAIBox_Plugin_Installer.exe`** from the [releases page](https://github.com/NRCan/TreeAIBox/releases).
 3. **Double-click** it and follow the prompts — **no administrator rights needed**.
 
-The installer auto-detects CloudCompare and your NVIDIA GPU (installs CUDA PyTorch, otherwise CPU PyTorch), builds an isolated environment in your user folder (`%LOCALAPPDATA%\TreeAIBox`), installs all packages and the matching PySide6 (Qt) version, copies the plugin files (including `LICENSE.txt`), and points CloudCompare at the environment automatically. Because everything lives in your user folder rather than inside CloudCompare, it is not disturbed when CloudCompare is upgraded. Restart CloudCompare when it finishes, then launch **TreeAIBox** from the Python plugin toolbar.
+The installer auto-detects CloudCompare and your NVIDIA GPU (installs CUDA PyTorch, otherwise CPU PyTorch), builds an isolated environment in your user folder (`%LOCALAPPDATA%\TreeAIBox`), installs the TreeAIBox package with all its dependencies and the matching PySide6 (Qt) version, and points CloudCompare at the environment automatically. Because everything lives in your user folder rather than inside CloudCompare, it is not disturbed when CloudCompare is upgraded. Restart CloudCompare when it finishes, then launch **TreeAIBox** from the **Plugins** list on the Python plugin toolbar.
 
 ### 🍎 macOS
 
 1. Install a CloudCompare build that includes the Python plugin.
 2. Download or clone this repository.
-3. In Finder, double-click **`install_macos.command`** (the first time, you may need `chmod +x install_macos.command`, or run `bash install_macos.command` in Terminal). It builds an isolated environment matching CloudCompare's Python and installs all packages (CPU + Apple **Metal/MPS**; CUDA does not exist on macOS).
-4. In CloudCompare: **Plugins → Python Plugin → Show Settings → "local"**, and select the environment folder it prints (`~/Library/Application Support/TreeAIBox/env`). Restart CloudCompare.
-5. Register the plugin: **Python Plugin → Register a script** → select `TreeAIBox.py`.
+3. In Terminal, from the repository folder, run **`python3 install.py`**. It builds an isolated environment matching CloudCompare's Python and installs TreeAIBox with all its packages (CPU + Apple **Metal/MPS**; CUDA does not exist on macOS).
+4. In CloudCompare: **Plugins → Python Plugin → Show Settings → "local"**, and select the environment folder it prints (`~/Library/Application Support/TreeAIBox/env`). Restart CloudCompare; TreeAIBox is then in the Python plugin's **Plugins** list.
 
 ### 🐧 Linux
 
-1. Install CloudCompare (flatpak, or a build that includes the Python plugin).
+1. Install a CloudCompare build that includes the Python plugin.
 2. Download or clone this repository.
-3. Run **`bash install_linux.sh`**. It installs all packages (CUDA for NVIDIA GPUs, otherwise CPU) into an isolated environment; for the flatpak it also grants the required filesystem access.
-4. In CloudCompare: **Plugins → Python Plugin → Show Settings → "local"**, select the printed environment folder (`~/.local/share/TreeAIBox/env`). Restart CloudCompare.
-5. Register the plugin: **Python Plugin → Register a script** → select `TreeAIBox.py`.
+3. From the repository folder, run **`python3 install.py`**. It installs TreeAIBox with all its packages (CUDA for NVIDIA GPUs, otherwise CPU) into an isolated environment.
+4. In CloudCompare: **Plugins → Python Plugin → Show Settings → "local"**, select the printed environment folder (`~/.local/share/TreeAIBox/env`). Restart CloudCompare; TreeAIBox is then in the Python plugin's **Plugins** list.
 
 ### 🔧 Advanced / manual (any OS)
 
-`install.py` is the cross-platform engine used by the macOS/Linux scripts. Run it directly with **CloudCompare's own Python**:
+`install.py` is the cross-platform installer. It also accepts options when run with **CloudCompare's own Python**:
 
 ```bash
-"<CloudCompare-python>" install.py             # build environment + install dependencies
+"<CloudCompare-python>" install.py             # build environment + install TreeAIBox
 "<CloudCompare-python>" install.py --gpu cpu   # force CPU PyTorch
 "<CloudCompare-python>" install.py --recreate  # rebuild the environment from scratch
 ```
 
-Then point CloudCompare at the printed environment via **Plugins → Python Plugin → Show Settings → "local"**, and register `TreeAIBox.py`.
+Then point CloudCompare at the printed environment via **Plugins → Python Plugin → Show Settings → "local"**.
 
-> **Note for maintainers:** There are two independent install paths:
+> **Note for maintainers:** TreeAIBox is a standard Python package: metadata in `pyproject.toml`, code in `src/treeaibox`.
 >
-> - The **Windows installer** is the `.exe`, **compiled** from the NSIS script `CloudCompare_Python_Plugin.nsi`. Editing the `.nsi` does **not** change the `.exe` until you recompile it (`makensis CloudCompare_Python_Plugin.nsi`); end users only ever run the `.exe`.
-> - The **macOS/Linux/advanced** path runs `install.py` directly — it is a standalone Python script with **no build step**.
->
-> These two are **independent**: each has its own logic (e.g. both detect CloudCompare's Qt version separately), so editing `install.py` never requires recompiling the `.exe`, and editing the `.nsi` never affects `install.py`. The built `.exe` is distributed via [Releases](https://github.com/NRCan/TreeAIBox/releases), not committed to the repository.
+> - **Version** — the `version` field of `pyproject.toml`; nothing else repeats it (the Windows installer reads it when it is compiled).
+> - **Dependencies** — named in `pyproject.toml`. The versions the plugin is validated with are pinned in `constraints.txt`, which both installers pass to pip.
+> - **CloudCompare integration** — the package declares a `cloudcompare.plugins` entry point (`treeaibox.cc_plugin:TreeAIBox`). CloudCompare's Python plugin discovers it in its active environment, so there is no script to register.
+> - **Windows installer** — the `.exe` is compiled from `CloudCompare_Python_Plugin.nsi` and bundles the package wheel. Build both from the repository root: `python -m pip wheel --no-deps -w dist .`, then `makensis CloudCompare_Python_Plugin.nsi`. The `.exe` is distributed via [Releases](https://github.com/NRCan/TreeAIBox/releases), not committed to the repository.
+> - **macOS/Linux/advanced** — `install.py` installs the package straight from this folder; there is no build step. It and the `.nsi` each carry their own install steps, so a change to one does not change the other.
+> - **Tests** — `pytest`, run with the TreeAIBox environment's Python.
+> - **Running without CloudCompare** — `python -m treeaibox.gui` opens the window on its own, for interface work.
 
 ### 🗑️ Uninstalling
 
-Uninstalling removes the TreeAIBox environment and plugin files and reverts CloudCompare to its own embedded Python. It only removes TreeAIBox's own registration — any other registered scripts are left untouched, and your CloudCompare settings stay intact. **Close CloudCompare first.**
+Uninstalling removes the TreeAIBox environment (the plugin lives inside it) and reverts CloudCompare to its own embedded Python. Your other CloudCompare settings stay intact. **Close CloudCompare first.**
 
 - **Windows** — uninstall it like any program: **Settings → Apps → TreeAIBox Plugin for CloudCompare → Uninstall** (or run `Uninstall.exe` in `%LOCALAPPDATA%\TreeAIBox`).
 - **macOS / Linux / advanced (any OS)** — run the installer engine with `--uninstall`:
@@ -118,7 +119,7 @@ Restart CloudCompare afterwards to apply.
 
 ## ▶️ Usage
 
-In CloudCompare, under Script Register, click the TreeAIBox.
+In CloudCompare, open **Plugins** on the Python plugin toolbar (next to *Script Register*) and click **TreeAIBox**.
 
 ![image](https://github.com/user-attachments/assets/f76865eb-ba91-4516-85b7-42c08d10ccb5)
 
@@ -283,46 +284,46 @@ The table below summarizes the voxel resolution and GPU memory used by the curre
 
 ```
 TreeAIBox-main
-│   TreeAIBox_Plugin_Installer.exe                                  # Windows installer for the plugin
-│   CloudCompare_Python_Plugin.nsi                                  # Configuration of the plugin installer
-│   treeaibox-header.bmp                                            # Installer icon
-│   treeaibox-welcome.bmp                                           # Installer icon
+│   pyproject.toml                                                  # Package metadata: name, version, dependencies, CloudCompare entry point
+│   constraints.txt                                                 # The dependency versions the plugin is validated with
+│   install.py                                                      # Cross-platform installer (macOS/Linux/advanced)
+│   CloudCompare_Python_Plugin.nsi                                  # Source of the Windows installer
+│   treeaibox-header.bmp                                            # Installer image
+│   treeaibox-welcome.bmp                                           # Installer image
+│   treeaibox_logo.ico                                              # Installer icon
 │   dl_visualization.svg                                            # The DL network structure diagram (source)
-│   dl_visualization_qt.svg                                         # Qt-compatible diagram (CSS inlined; used by the UI)
-│   install.py                                                      # Cross-platform installer engine (macOS/Linux/advanced)
-│   requirements.txt                                                # Pinned Python dependencies
 │   LICENSE.txt                                                     # License file
-│   model_zoo.json                                                  # List of available trained DL model file names
 │   README.md                                                       # README
 │   TODO.md                                                         # To-do list
-│   TreeAIBox.py                                                    # Main python program of TreeAIBox (native PySide6 UI)
-│   treeaibox_logo.ico                                              # Plugin logo
-├───img                                                             # Icons and images used by the plugin GUI
-└───modules                                                         # Submodules of TreeAIBox
-    ├───filter                                                      # TreeFiltering and WoodCls modules
-    │       componentFilter.py                                      # Functions of filtering tree layer, branch, and stem components
-    │       createDTM.py                                            # Functions of creating DTM grid points based on the filtered tree and ground layers
-    │       *.json                                                  # Definition of DL model parameters
-    │       vox3DESegFormer.py                                      # DL model structure (version 2)
-    │       vox3DSegFormer.py                                       # DL model structure (version 1)
-    │       __init__.py
-    │
-    ├───qsm                                                         # QSM module
-    │       applyQSM.py                                             # Functions of skeletonizing and reconstructing 3D tree geometries
-    │       __init__.py
-    │
-    └───treeisonet
-            cleanSmallerClusters.py                                 # Functions of roughly removing small clusters based on point number
-            treeLoc.py                                              # Functions of extracing stem locations or tree tops
-            treeOff.py                                              # Functions of clustering crown points to the extracted tree tops (for the stem-invisible scene)
-            stemCluster.py                                          # Functions of clustering stem points to the stem locations based on the shortest path rule
-            crownCluster.py                                         # Functions of clustering crown points to the segmented stem points based on the shortest path rule
-            crownOff.py                                             # Functions of clustering crown points to the segmented stem points based on deep learning clustering
-            treeStat.py                                             # Functions of extracting individual-tree and plot-level statistics
-            *.json                                                  # Definition of DL model parameters
-            vox3DSegFormerDetection.py                              # DL model structure of tree location detection
-            vox3DSegFormerRegression.py                             # DL model structure of point offset regression
-            __init__.py
+├───tests                                                           # Package checks (pytest)
+└───src
+    └───treeaibox                                                   # The Python package
+        │   cc_plugin.py                                            # CloudCompare entry point (adds TreeAIBox to the Plugins list)
+        │   gui.py                                                  # Main program of TreeAIBox (native PySide6 UI)
+        │   model_zoo.json                                          # List of available trained DL model file names
+        │   dl_visualization_qt.svg                                 # Qt-compatible diagram (CSS inlined; used by the UI)
+        ├───img                                                     # Icons and images used by the plugin GUI
+        ├───filter                                                  # TreeFiltering and WoodCls modules
+        │       componentFilter.py                                  # Functions of filtering tree layer, branch, and stem components
+        │       createDTM.py                                        # Functions of creating DTM grid points based on the filtered tree and ground layers
+        │       *.json                                              # Definition of DL model parameters
+        │       vox3DESegFormer.py                                  # DL model structure (version 2)
+        │       vox3DSegFormer.py                                   # DL model structure (version 1)
+        │
+        ├───qsm                                                     # QSM module
+        │       applyQSM.py                                         # Functions of skeletonizing and reconstructing 3D tree geometries
+        │
+        └───treeisonet
+                cleanSmallerClusters.py                             # Functions of roughly removing small clusters based on point number
+                treeLoc.py                                          # Functions of extracing stem locations or tree tops
+                treeOff.py                                          # Functions of clustering crown points to the extracted tree tops (for the stem-invisible scene)
+                stemCluster.py                                      # Functions of clustering stem points to the stem locations based on the shortest path rule
+                crownCluster.py                                     # Functions of clustering crown points to the segmented stem points based on the shortest path rule
+                crownOff.py                                         # Functions of clustering crown points to the segmented stem points based on deep learning clustering
+                treeStat.py                                         # Functions of extracting individual-tree and plot-level statistics
+                *.json                                              # Definition of DL model parameters
+                vox3DSegFormerDetection.py                          # DL model structure of tree location detection
+                vox3DSegFormerRegression.py                         # DL model structure of point offset regression
 ```
 
 ## 🤝 How to Contribute
@@ -399,7 +400,7 @@ TreeAIBox regroupe quatre flux de travail LiDAR essentiels dans une seule interf
   Entièrement basé en Python (à l’exception des fichiers de modèles préentraînés) ; sorties : champs scalaires, nuages de points et fichiers exportables.
 
 - **Installateur Windows**  
-  Installation automatique des paquets requis et enregistrement du script principal en tant que plugin Python.
+  Installe le paquet TreeAIBox et tout ce dont il a besoin dans son propre environnement ; CloudCompare affiche ensuite le plugin de lui-même.
 
 ## 🛠️ Installation
 
@@ -414,46 +415,47 @@ CloudCompare embarque **son propre Python intégré** : vous n'avez donc **pas**
 2. Téléchargez **`TreeAIBox_Plugin_Installer.exe`** depuis la [page des releases](https://github.com/NRCan/TreeAIBox/releases).
 3. **Double-cliquez** dessus et suivez les instructions — **aucun droit administrateur requis**.
 
-L'installateur détecte CloudCompare et votre GPU NVIDIA (installe PyTorch CUDA, sinon PyTorch CPU), crée un environnement isolé dans votre dossier utilisateur (`%LOCALAPPDATA%\TreeAIBox`), installe tous les paquets et la version de PySide6 (Qt) correspondante, copie les fichiers du plugin (y compris `LICENSE.txt`) et pointe CloudCompare vers cet environnement automatiquement. Comme tout réside dans votre dossier utilisateur plutôt que dans CloudCompare, une mise à jour de CloudCompare ne le perturbe pas. Redémarrez CloudCompare une fois terminé, puis lancez **TreeAIBox** depuis la barre d'outils du plugin Python.
+L'installateur détecte CloudCompare et votre GPU NVIDIA (installe PyTorch CUDA, sinon PyTorch CPU), crée un environnement isolé dans votre dossier utilisateur (`%LOCALAPPDATA%\TreeAIBox`), installe le paquet TreeAIBox avec toutes ses dépendances et la version de PySide6 (Qt) correspondante, et pointe CloudCompare vers cet environnement automatiquement. Comme tout réside dans votre dossier utilisateur plutôt que dans CloudCompare, une mise à jour de CloudCompare ne le perturbe pas. Redémarrez CloudCompare une fois terminé, puis lancez **TreeAIBox** depuis la liste **Plugins** de la barre d'outils du plugin Python.
 
 ### 🍎 macOS
 
 1. Installez une version de CloudCompare incluant le plugin Python.
 2. Téléchargez ou clonez ce dépôt.
-3. Dans le Finder, double-cliquez sur **`install_macos.command`** (la première fois, il peut être nécessaire de faire `chmod +x install_macos.command`, ou d'exécuter `bash install_macos.command` dans le Terminal). Il crée un environnement isolé correspondant au Python de CloudCompare et installe tous les paquets (CPU + Apple **Metal/MPS** ; CUDA n'existe pas sur macOS).
-4. Dans CloudCompare : **Plugins → Python Plugin → Show Settings → « local »**, puis sélectionnez le dossier d'environnement affiché (`~/Library/Application Support/TreeAIBox/env`). Redémarrez CloudCompare.
-5. Enregistrez le plugin : **Python Plugin → Register a script** → sélectionnez `TreeAIBox.py`.
+3. Dans le Terminal, depuis le dossier du dépôt, exécutez **`python3 install.py`**. Il crée un environnement isolé correspondant au Python de CloudCompare et installe TreeAIBox avec tous ses paquets (CPU + Apple **Metal/MPS** ; CUDA n'existe pas sur macOS).
+4. Dans CloudCompare : **Plugins → Python Plugin → Show Settings → « local »**, puis sélectionnez le dossier d'environnement affiché (`~/Library/Application Support/TreeAIBox/env`). Redémarrez CloudCompare ; TreeAIBox figure alors dans la liste **Plugins** du plugin Python.
 
 ### 🐧 Linux
 
-1. Installez CloudCompare (flatpak, ou une version incluant le plugin Python).
+1. Installez une version de CloudCompare incluant le plugin Python.
 2. Téléchargez ou clonez ce dépôt.
-3. Exécutez **`bash install_linux.sh`**. Il installe tous les paquets (CUDA pour les GPU NVIDIA, sinon CPU) dans un environnement isolé ; pour le flatpak, il accorde aussi l'accès au système de fichiers nécessaire.
-4. Dans CloudCompare : **Plugins → Python Plugin → Show Settings → « local »**, sélectionnez le dossier d'environnement affiché (`~/.local/share/TreeAIBox/env`). Redémarrez CloudCompare.
-5. Enregistrez le plugin : **Python Plugin → Register a script** → sélectionnez `TreeAIBox.py`.
+3. Depuis le dossier du dépôt, exécutez **`python3 install.py`**. Il installe TreeAIBox avec tous ses paquets (CUDA pour les GPU NVIDIA, sinon CPU) dans un environnement isolé.
+4. Dans CloudCompare : **Plugins → Python Plugin → Show Settings → « local »**, sélectionnez le dossier d'environnement affiché (`~/.local/share/TreeAIBox/env`). Redémarrez CloudCompare ; TreeAIBox figure alors dans la liste **Plugins** du plugin Python.
 
 ### 🔧 Avancé / manuel (tout système)
 
-`install.py` est le moteur multiplateforme utilisé par les scripts macOS/Linux. Exécutez-le directement avec **le Python de CloudCompare** :
+`install.py` est l'installateur multiplateforme. Il accepte aussi des options lorsqu'il est exécuté avec **le Python de CloudCompare** :
 
 ```bash
-"<python-de-CloudCompare>" install.py             # crée l'environnement + installe les dépendances
+"<python-de-CloudCompare>" install.py             # crée l'environnement + installe TreeAIBox
 "<python-de-CloudCompare>" install.py --gpu cpu   # force PyTorch CPU
 "<python-de-CloudCompare>" install.py --recreate  # reconstruit l'environnement de zéro
 ```
 
-Pointez ensuite CloudCompare vers l'environnement affiché via **Plugins → Python Plugin → Show Settings → « local »**, et enregistrez `TreeAIBox.py`.
+Pointez ensuite CloudCompare vers l'environnement affiché via **Plugins → Python Plugin → Show Settings → « local »**.
 
-> **Remarque pour les mainteneurs :** Il existe deux chemins d'installation indépendants :
+> **Remarque pour les mainteneurs :** TreeAIBox est un paquet Python standard : métadonnées dans `pyproject.toml`, code dans `src/treeaibox`.
 >
-> - L'**installateur Windows** est le `.exe`, **compilé** à partir du script NSIS `CloudCompare_Python_Plugin.nsi`. Modifier le `.nsi` ne change **pas** le `.exe` tant que vous ne le recompilez pas (`makensis CloudCompare_Python_Plugin.nsi`) ; les utilisateurs n'exécutent que le `.exe`.
-> - Le chemin **macOS/Linux/avancé** exécute directement `install.py` — un script Python autonome, **sans étape de compilation**.
->
-> Ces deux chemins sont **indépendants** : chacun a sa propre logique (par ex. tous deux détectent séparément la version de Qt de CloudCompare). Modifier `install.py` n'exige donc jamais de recompiler le `.exe`, et modifier le `.nsi` n'affecte jamais `install.py`. Le `.exe` compilé est distribué via les [Releases](https://github.com/NRCan/TreeAIBox/releases), et non versionné dans le dépôt.
+> - **Version** — le champ `version` de `pyproject.toml` ; rien d'autre ne la répète (l'installateur Windows la lit à la compilation).
+> - **Dépendances** — nommées dans `pyproject.toml`. Les versions avec lesquelles le plugin est validé sont fixées dans `constraints.txt`, que les deux installateurs transmettent à pip.
+> - **Intégration à CloudCompare** — le paquet déclare un point d'entrée `cloudcompare.plugins` (`treeaibox.cc_plugin:TreeAIBox`). Le plugin Python de CloudCompare le découvre dans son environnement actif : il n'y a aucun script à enregistrer.
+> - **Installateur Windows** — le `.exe` est compilé à partir de `CloudCompare_Python_Plugin.nsi` et embarque le wheel du paquet. Construisez les deux depuis la racine du dépôt : `python -m pip wheel --no-deps -w dist .`, puis `makensis CloudCompare_Python_Plugin.nsi`. Le `.exe` est distribué via les [Releases](https://github.com/NRCan/TreeAIBox/releases), et non versionné dans le dépôt.
+> - **macOS/Linux/avancé** — `install.py` installe le paquet directement depuis ce dossier, sans étape de compilation. Lui et le `.nsi` portent chacun leurs propres étapes d'installation : modifier l'un ne modifie pas l'autre.
+> - **Tests** — `pytest`, exécuté avec le Python de l'environnement TreeAIBox.
+> - **Exécution sans CloudCompare** — `python -m treeaibox.gui` ouvre la fenêtre seule, pour le travail sur l'interface.
 
 ### 🗑️ Désinstallation
 
-La désinstallation supprime l'environnement et les fichiers du plugin TreeAIBox et rétablit le Python intégré de CloudCompare. Seul l'enregistrement propre à TreeAIBox est retiré — les autres scripts enregistrés ne sont pas touchés, et vos réglages CloudCompare restent intacts. **Fermez d'abord CloudCompare.**
+La désinstallation supprime l'environnement TreeAIBox (le plugin s'y trouve) et rétablit le Python intégré de CloudCompare. Vos autres réglages CloudCompare restent intacts. **Fermez d'abord CloudCompare.**
 
 - **Windows** — désinstallez-le comme tout programme : **Paramètres → Applications → TreeAIBox Plugin for CloudCompare → Désinstaller** (ou exécutez `Uninstall.exe` dans `%LOCALAPPDATA%\TreeAIBox`).
 - **macOS / Linux / avancé (tout système)** — exécutez le moteur d'installation avec `--uninstall` :
@@ -465,7 +467,7 @@ Redémarrez CloudCompare ensuite pour appliquer.
 
 ## ▶️ Utilisation
 
-Dans CloudCompare, sous **Script Register**, cliquez sur **TreeAIBox**.
+Dans CloudCompare, ouvrez **Plugins** dans la barre d'outils du plugin Python (à côté de *Script Register*) et cliquez sur **TreeAIBox**.
 
 ![capture d’écran TreeFiltering](https://github.com/user-attachments/assets/ee4f3558-6535-448b-8279-d0a4cff2158f)
 
@@ -627,46 +629,46 @@ Le tableau ci-dessous résume la résolution voxel et la mémoire GPU utilisée 
 
 ```
 TreeAIBox-main
-│   TreeAIBox_Plugin_Installer.exe                  # Installateur Windows pour le plugin
-│   CloudCompare_Python_Plugin.nsi                  # Configuration de l’installateur
-│   treeaibox-header.bmp                            # Icône d’installation
-│   treeaibox-welcome.bmp                           # Icône d’installation
+│   pyproject.toml                                  # Métadonnées du paquet : nom, version, dépendances, point d’entrée CloudCompare
+│   constraints.txt                                 # Versions des dépendances avec lesquelles le plugin est validé
+│   install.py                                      # Installateur multiplateforme (macOS/Linux/avancé)
+│   CloudCompare_Python_Plugin.nsi                  # Source de l’installateur Windows
+│   treeaibox-header.bmp                            # Image de l’installateur
+│   treeaibox-welcome.bmp                           # Image de l’installateur
+│   treeaibox_logo.ico                              # Icône de l’installateur
 │   dl_visualization.svg                            # Diagramme de la structure du réseau DL (source)
-│   dl_visualization_qt.svg                         # Diagramme compatible Qt (CSS intégré ; utilisé par l’UI)
-│   install.py                                      # Moteur d’installation multiplateforme (macOS/Linux/avancé)
-│   requirements.txt                                # Dépendances Python épinglées
 │   LICENSE.txt                                     # Fichier de licence
-│   model_zoo.json                                  # Liste des modèles DL disponibles
 │   README.md                                       # README
 │   TODO.md                                         # Liste de tâches
-│   TreeAIBox.py                                    # Programme Python principal (UI native PySide6)
-│   treeaibox_logo.ico                              # Logo du plugin
-├───img                                             # Icônes et images de l’interface
-└───modules                                         # Sous-modules de TreeAIBox
-    ├───filter                                      # TreeFiltering et WoodCls
-    │       componentFilter.py                      # Filtrage des couches arbres/branches/tiges
-    │       createDTM.py                            # Création de DTM à partir des couches filtrées
-    │       *.json                                  # Paramètres des modèles DL
-    │       vox3DESegFormer.py                      # Structure du modèle DL (v2)
-    │       vox3DSegFormer.py                       # Structure du modèle DL (v1)
-    │       __init__.py
-    │
-    ├───qsm                                         # Module QSM
-    │       applyQSM.py                             # Squelettisation et reconstruction 3D
-    │       __init__.py
-    │
-    └───treeisonet
-            cleanSmallerClusters.py                 # Suppression approximative des petits clusters
-            treeLoc.py                              # Extraction des emplacements de tige/cime
-            treeOff.py                              # Clustering de la couronne (scène sans tiges visibles)
-            stemCluster.py                          # Clustering des tiges (règle du plus court chemin)
-            crownCluster.py                         # Clustering couronne → tiges segmentées
-            crownOff.py                             # Clustering deep learning de la couronne
-            treeStat.py                             # Statistiques individuelles et par parcelle
-            *.json                                  # Paramètres des modèles DL
-            vox3DSegFormerDetection.py              # Détection de localisation d’arbres
-            vox3DSegFormerRegression.py             # Régression de décalage de points
-            __init__.py
+├───tests                                           # Vérifications du paquet (pytest)
+└───src
+    └───treeaibox                                   # Le paquet Python
+        │   cc_plugin.py                            # Point d’entrée CloudCompare (ajoute TreeAIBox à la liste Plugins)
+        │   gui.py                                  # Programme principal (UI native PySide6)
+        │   model_zoo.json                          # Liste des modèles DL disponibles
+        │   dl_visualization_qt.svg                 # Diagramme compatible Qt (CSS intégré ; utilisé par l’UI)
+        ├───img                                     # Icônes et images de l’interface
+        ├───filter                                  # TreeFiltering et WoodCls
+        │       componentFilter.py                  # Filtrage des couches arbres/branches/tiges
+        │       createDTM.py                        # Création de DTM à partir des couches filtrées
+        │       *.json                              # Paramètres des modèles DL
+        │       vox3DESegFormer.py                  # Structure du modèle DL (v2)
+        │       vox3DSegFormer.py                   # Structure du modèle DL (v1)
+        │
+        ├───qsm                                     # Module QSM
+        │       applyQSM.py                         # Squelettisation et reconstruction 3D
+        │
+        └───treeisonet
+                cleanSmallerClusters.py             # Suppression approximative des petits clusters
+                treeLoc.py                          # Extraction des emplacements de tige/cime
+                treeOff.py                          # Clustering de la couronne (scène sans tiges visibles)
+                stemCluster.py                      # Clustering des tiges (règle du plus court chemin)
+                crownCluster.py                     # Clustering couronne → tiges segmentées
+                crownOff.py                         # Clustering deep learning de la couronne
+                treeStat.py                         # Statistiques individuelles et par parcelle
+                *.json                              # Paramètres des modèles DL
+                vox3DSegFormerDetection.py          # Détection de localisation d’arbres
+                vox3DSegFormerRegression.py         # Régression de décalage de points
 ```
 
 ## 🤝 Comment contribuer
