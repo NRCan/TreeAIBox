@@ -100,7 +100,7 @@ def sliding_blocks_point_indices(pts, block_size, overlap_ratio):
 
 def filterPoints(config_file, pcd, model_path, if_bottom_only=True,use_efficient=True,use_cuda=True, progress_callback=lambda x: None):
     progress_callback(10)
-    # laod variables from the config file (e.g. woodcls_branch_tls_segformer3D_112_4cm(GPU8GB).json
+    # laod variables from the config file (e.g. woodcls_branch_tls_segformer3D_112_4cm_GPU8GB.json
     try:
         with open(config_file) as json_file:
             configs = json.load(json_file)
@@ -260,11 +260,11 @@ if __name__ == "__main__":
     import laspy
 
 
-    # model_name="treefiltering_als_esegformer3D_128_15cm(GPU3GB)"
-    model_name="treefiltering_tls_esegformer3D_128_8cm(GPU3GB)"
-    # model_name="treefiltering_als_esegformer3D_128_50cm(GPU3GB)"
-    # model_name="treefiltering_uav_esegformer3D_128_12cm(GPU3GB)"
-    # model_name="treeisonet_uav_mixedwood_stemcls_esegformer3D_128_8cm(GPU3GB)"
+    # model_name="treefiltering_als_esegformer3D_128_15cm_GPU3GB"
+    model_name="treefiltering_tls_esegformer3D_128_8cm_GPU3GB"
+    # model_name="treefiltering_als_esegformer3D_128_50cm_GPU3GB"
+    # model_name="treefiltering_uav_esegformer3D_128_12cm_GPU3GB"
+    # model_name="treeisonet_uav_mixedwood_stemcls_esegformer3D_128_8cm_GPU3GB"
 
 
     config_file=os.path.join(f"{model_name}.json")

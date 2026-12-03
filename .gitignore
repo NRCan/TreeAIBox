@@ -25,3 +25,6 @@ site/
 # OS cruft
 .DS_Store
 Thumbs.db
+
+# Model weights (published on the GitHub release, not in the repository)
+/models/

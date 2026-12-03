@@ -166,7 +166,7 @@ if __name__ == '__main__':
     import laspy
     import pandas as pd
 
-    model_name="treeisonet_als_reclamation_treeoff_segformer3D_128_10cm(GPU4GB)"
+    model_name="treeisonet_als_reclamation_treeoff_segformer3D_128_10cm_GPU4GB"
     config_file=os.path.join(f"{model_name}.json")
 
     # data_dir="../../data"

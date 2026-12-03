@@ -177,8 +177,7 @@ class WebInterface(QObject):
         # Set up the download in a worker thread
         def download_task():
             try:
-                #Due to the GitHub rule, all brackets in released model names were reformatted. 
-                url = f"{self.model_server_path}{model_name}.pth".replace("(", "_").replace(")", "")
+                url = f"{self.model_server_path}{model_name}.pth"
                 local_path = os.path.join(self.model_local_path, f"{model_name}.pth")
 
                 # If file exists, we'll overwrite it
@@ -290,10 +289,10 @@ class WebInterface(QObject):
                 pcd = pc.points()
                 # pcd=pcd0[:,:3]-np.min(pcd0[:,:3],0)
 
-                min_res = float(model_name.split("_")[-1].split("cm")[0])#get approx resolution
-                nbmat_sz = float(model_name.split("_")[-2])#get approx block size
-
-                block_sz=np.prod(np.floor((np.max(pcd[:,:2],axis=0)-np.min(pcd[:,:2],axis=0))/(min_res*0.01*nbmat_sz)).astype(np.int32))
+                with open(config_file) as f:
+                    model_config = json.load(f)["model"]
+                block_extent = np.array(model_config["voxel_resolution_in_meter"]) * np.array(model_config["voxel_number_in_block"])
+                block_sz=np.prod(np.floor((np.max(pcd[:,:2],axis=0)-np.min(pcd[:,:2],axis=0))/block_extent[:2]).astype(np.int32))
                 if block_sz > 600:
                     response = QMessageBox.question(None, "Confirmation Required", f"The point cloud is quite large — ({int(block_sz)} blocks) at the current voxel resolution — and may take a long time to process. Do you want to continue?",
                                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)

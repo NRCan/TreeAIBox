@@ -283,9 +283,9 @@ if __name__ == "__main__":
 
     use_cuda=True
     data_dir=r"C:\Users\trueb\Downloads"
-    model_name="treeisonet_tls_boreal_treeloc_esegformer3D_128_10cm(GPU3GB)"
-    # model_name="treeisonet_uav_mixedwood_treeloc_esegformer3D_128_10cm(GPU3GB)"
-    # model_name="treeisonet_als_reclamation_treeloc_segformer3D_128_10cm(GPU4GB)"
+    model_name="treeisonet_tls_boreal_treeloc_esegformer3D_128_10cm_GPU3GB"
+    # model_name="treeisonet_uav_mixedwood_treeloc_esegformer3D_128_10cm_GPU3GB"
+    # model_name="treeisonet_als_reclamation_treeloc_segformer3D_128_10cm_GPU4GB"
 
     config_file=os.path.join(f"{model_name}.json")
     pcd_fnames = glob.glob(os.path.join(data_dir, "*.la*"))

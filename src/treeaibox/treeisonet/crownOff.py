@@ -148,9 +148,9 @@ if __name__ == "__main__":
     use_cuda=True
 
     data_dir=r"F:\prj\CC2\comp\cc-TreeAIBox-plugin\data\new"
-    # model_name="treeisonet_tls_boreal_treeloc_esegformer3D_128_8cm(GPU4GB)"
-    # model_name="treeisonet_tls_boreal_crownoff_esegformer3D_128_15cm(GPU4GB)"
-    model_name="treeisonet_uav_mixedwood_crownoff_esegformer3D_128_15cm(GPU4GB)"
+    # model_name="treeisonet_tls_boreal_treeloc_esegformer3D_128_8cm_GPU4GB"
+    # model_name="treeisonet_tls_boreal_crownoff_esegformer3D_128_15cm_GPU4GB"
+    model_name="treeisonet_uav_mixedwood_crownoff_esegformer3D_128_15cm_GPU4GB"
 
 
     config_file=os.path.join(f"{model_name}.json")
