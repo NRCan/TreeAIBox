@@ -150,9 +150,11 @@ class WebInterface(QObject):
         return os.path.exists(file_path)
 
     def checkPointCloudType(self,name):
+        """True, with a notice, when the selected entity is not a point cloud"""
         if name!= 'ccPointCloud':
             self.showNotification.emit("Please select a point cloud, not other data types", "warning")
-            return False
+            return True
+        return False
 
 
 
