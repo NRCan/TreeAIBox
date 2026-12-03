@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "treeaibox"
-version = "1.1"
+version = "1.1.1"
 description = "Deep-learning LiDAR tools for forest and tree analysis, delivered as a CloudCompare plugin"
 readme = "README.md"
 requires-python = ">=3.10"

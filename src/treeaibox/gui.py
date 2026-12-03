@@ -403,20 +403,28 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QTabWidget, QGroupBox,
     QLabel, QPushButton, QComboBox, QCheckBox, QRadioButton, QButtonGroup,
     QDoubleSpinBox, QSpinBox, QProgressBar, QSizePolicy, QScrollArea, QFrame,
-    QSplitter,
+    QSplitter, QToolButton,
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QPixmap
 
 
 class SelectableSvgChart(QWidget):
-    """Render an SVG as a true vector chart whose TEXT is selectable.
+    """Render an SVG as a true vector chart whose TEXT is selectable, and that zooms.
 
     QSvgWidget draws everything (including text) as flat graphics, so text cannot
     be selected. Instead we put the SVG's shapes on a QGraphicsScene as the
     background, and add each <text> element as a real selectable QGraphicsTextItem
-    on top. The view scales to fit while keeping aspect ratio.
+    on top.
+
+    The chart starts fitted to its panel, keeping aspect ratio. The mouse wheel
+    zooms about the pointer; the buttons in the corner zoom about the middle of
+    the panel and bring back the fitted view. Zoomed in, the scroll bars move
+    the chart. Being vector graphics, it stays sharp at any zoom.
     """
+
+    ZOOM_STEP = 1.25     # one wheel notch, or one press of a button
+    ZOOM_MAX = 16.0      # times the fitted size
 
     def __init__(self, svg_path, parent=None):
         super().__init__(parent)
@@ -436,6 +444,26 @@ class SelectableSvgChart(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._view)
+
+        self._zoom = 1.0                                    # 1 = fitted to the panel
+        self._view.viewport().installEventFilter(self)      # the wheel zooms instead of scrolling
+        self._buttons = QWidget(self)                       # floats over the chart's corner
+        row = QHBoxLayout(self._buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(3)
+        self._zoom_in = self._corner_button("+", "Zoom in (or turn the mouse wheel)", lambda: self.zoomBy(self.ZOOM_STEP))
+        self._zoom_out = self._corner_button("\u2212", "Zoom out (or turn the mouse wheel)", lambda: self.zoomBy(1 / self.ZOOM_STEP))
+        self._zoom_fit = self._corner_button("Fit", "Show the whole diagram", self.fit)
+        for button in (self._zoom_in, self._zoom_out):
+            button.setAutoRepeat(True)                      # keep it pressed to keep zooming
+        self._buttons.setStyleSheet(
+            "QToolButton { background: white; color: #333; border: 1px solid #bbb;"
+            " border-radius: 3px; min-width: 26px; min-height: 24px; font-size: 14px; font-weight: bold; }"
+            "QToolButton:hover { background: #e8f0fe; border-color: #4a86e8; }"
+            "QToolButton:pressed { background: #d2e3fc; }"
+            "QToolButton:disabled { background: #f4f4f4; color: #bbb; border-color: #ddd; }")
+        self._buttons.adjustSize()
+        self._buttons.raise_()
 
         svg = open(svg_path, encoding="utf-8").read()
 
@@ -492,12 +520,82 @@ class SelectableSvgChart(QWidget):
             item.setPos(tx, y - size)
             self._scene.addItem(item)
 
-    def resizeEvent(self, event):
+        self._show_zoom()
+
+    def _corner_button(self, text, tip, slot):
+        button = QToolButton(self._buttons)
+        button.setText(text)
+        button.setToolTip(tip)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(slot)
+        self._buttons.layout().addWidget(button)
+        return button
+
+    def zoom(self):
+        """How much larger than the fitted view the chart is shown (1 = fitted)."""
+        return self._zoom
+
+    def zoomBy(self, factor, at=None):
+        """Zoom by `factor`, about the viewport position `at` (the middle of the panel if not given).
+        The zoom stays between the fitted view and ZOOM_MAX times it."""
+        from PySide6.QtWidgets import QGraphicsView
+        target = min(max(self._zoom * factor, 1.0), self.ZOOM_MAX)
+        if abs(target - self._zoom) < 1e-9:
+            return
+        if target <= 1.0:
+            self.fit()
+            return
+        view = self._view
+        at = view.viewport().rect().center() if at is None else at
+        before = view.mapToScene(at)
+        view.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        view.scale(target / self._zoom, target / self._zoom)
+        moved = view.mapToScene(at) - before                 # keep the place under `at` where it was
+        view.translate(moved.x(), moved.y())
+        self._zoom = target
+        self._show_zoom()
+
+    def fit(self):
+        """Show the whole chart again."""
+        self._zoom = 1.0
         self._view.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self._show_zoom()
+
+    def _show_zoom(self):
+        self._zoom_out.setEnabled(self._zoom > 1.0)
+        self._zoom_fit.setEnabled(self._zoom > 1.0)
+        self._zoom_in.setEnabled(self._zoom < self.ZOOM_MAX)
+        self._place_buttons()
+
+    def _place_buttons(self):
+        bar = self._view.verticalScrollBar()
+        beside = bar.width() if bar.isVisible() else 0     # not on top of the scroll bar
+        self._buttons.move(max(self.width() - self._buttons.width() - 8 - beside, 0), 8)
+
+    def _refit(self):
+        """The panel changed size: fit again, keeping the zoom and the place looked at."""
+        view = self._view
+        looked_at = view.mapToScene(view.viewport().rect().center())
+        view.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        if self._zoom > 1.0:
+            view.scale(self._zoom, self._zoom)
+            view.centerOn(looked_at)
+        self._place_buttons()
+
+    def eventFilter(self, watched, event):
+        if watched is self._view.viewport() and event.type() == QEvent.Type.Wheel:
+            notches = event.angleDelta().y() / 120.0
+            if notches:
+                self.zoomBy(self.ZOOM_STEP ** notches, event.position().toPoint())
+            return True                                      # the wheel zooms the chart; it does not scroll it
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event):
+        self._refit()
         super().resizeEvent(event)
 
     def showEvent(self, event):
-        self._view.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self._refit()
         super().showEvent(event)
 
 
@@ -1088,6 +1186,8 @@ class TreeAIBoxNative(QMainWindow):
         # Render the network-structure diagram as a true vector (SVG) chart.
         # Qt's SVG engine only supports SVG Tiny (no <style>/CSS), so the packaged
         # dl_visualization_qt.svg has its CSS classes inlined as attributes.
+        # Its labels are small when the whole diagram is fitted to the panel, so the
+        # chart zooms (mouse wheel, or the buttons in its corner); the image above does not.
         base_dir = os.path.dirname(os.path.realpath(__file__))
         svg_path = os.path.join(base_dir, "dl_visualization_qt.svg")
         try:

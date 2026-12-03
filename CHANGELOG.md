@@ -2,6 +2,14 @@
 
 # Release notes
 
+## 1.1.1 (2026-12-03)
+
+Changes since version 1.1.
+
+### Window
+
+- **The network diagram on the TreeisoNet page zooms**: turn the mouse wheel over it, or use the +, − and Fit buttons in its corner, so its small labels can be read. The picture above it is unchanged.
+
 ## 1.1 (2026-12-03)
 
 Changes since version 1.0.
@@ -49,6 +57,14 @@ Changes since version 1.0.
 ---
 
 # Notes de version
+
+## 1.1.1 (2026-12-03)
+
+Changements depuis la version 1.1.
+
+### Fenêtre
+
+- **Le schéma du réseau de la page TreeisoNet se zoome** : molette de la souris au-dessus du schéma, ou boutons +, − et Fit dans son coin, pour lire ses petites étiquettes. L’image au-dessus ne change pas.
 
 ## 1.1 (2026-12-03)
 
