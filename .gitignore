@@ -12,6 +12,7 @@ __pycache__/
 .venv/
 env/
 dist/
+examples/output/
 .pytest_cache/
 
 # MkDocs build output
