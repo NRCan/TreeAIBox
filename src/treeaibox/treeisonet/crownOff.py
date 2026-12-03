@@ -46,10 +46,7 @@ def crownOff(config_file, pcd, stem_id, model_path, use_cuda=True, progress_call
     nbmat_sz = np.array(configs["model"]["voxel_number_in_block"])
     min_res = np.array(configs["model"]["voxel_resolution_in_meter"])
 
-    try:
-        from vox3DSegFormerRegression import Segformer
-    except ImportError:
-        from .vox3DSegFormerRegression import Segformer
+    from .vox3DSegFormerRegression import Segformer
 
     model = Segformer(
         block3d_size=nbmat_sz,

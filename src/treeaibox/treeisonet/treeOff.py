@@ -33,10 +33,7 @@ def treeOff(config_file, pcd, treeloc, model_path, use_cuda=True, progress_callb
     if custom_resolution[0]>0 and custom_resolution[1]>0 and custom_resolution[2]>0:
         min_res=custom_resolution
 
-    try:
-        from vox3DSegFormerRegression import Segformer
-    except:
-        from .vox3DSegFormerRegression import Segformer
+    from .vox3DSegFormerRegression import Segformer
 
     model = Segformer(
         block3d_size=nbmat_sz,

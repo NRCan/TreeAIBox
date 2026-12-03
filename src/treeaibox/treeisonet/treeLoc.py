@@ -112,10 +112,7 @@ def treeLoc(config_file, pcd, model_path, use_cuda=True,if_stem=False,cutoff_thr
     if custom_resolution[0]>0 and custom_resolution[1]>0 and custom_resolution[2]>0:
         min_res=custom_resolution
 
-    try:
-        from vox3DSegFormerDetection import Segformer
-    except ImportError:
-        from .vox3DSegFormerDetection import Segformer
+    from .vox3DSegFormerDetection import Segformer
 
     model = Segformer(
         if_stem=if_stem,

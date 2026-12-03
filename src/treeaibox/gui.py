@@ -90,11 +90,6 @@ class WebInterface(QObject):
 
         # Load model names
         self.model_json_path = os.path.join(self.current_directory, "model_zoo.json")
-        if not os.path.exists(self.model_json_path):
-            # Create an empty model list if the file doesn't exist
-            with open(self.model_json_path, 'w') as f:
-                json.dump([], f)
-
         with open(self.model_json_path, 'r') as f:
             self.model_names = json.load(f)
 
@@ -108,9 +103,6 @@ class WebInterface(QObject):
 
         # Variable to store the selected model
         self.selected_model = ""
-
-        # Add all modules path to system path
-        sys.path.append(self.current_directory)
 
         # Create a process events helper
         self.process_events = ProcessEvents()
@@ -303,7 +295,7 @@ class WebInterface(QObject):
             print(f"Using model: {model_name}")
 
             # Configure paths
-            config_file = os.path.join(self.current_directory, f'modules/{subfolder}/{model_name}.json')
+            config_file = os.path.join(self.current_directory, subfolder, f'{model_name}.json')
             model_path = os.path.join(self.model_local_path, f"{model_name}.pth")
 
             # Check if model exists
@@ -336,7 +328,7 @@ class WebInterface(QObject):
                     return False
 
                 # Import DL filter module
-                from modules.filter.componentFilter import filterPoints
+                from .filter.componentFilter import filterPoints
 
                 # Set progress to 0%
                 self.progressUpdated.emit(5)
@@ -413,11 +405,8 @@ class WebInterface(QObject):
                 pcd0 = pc.points()
                 pcd=pcd0[:,:3]-np.min(pcd0[:,:3],0)
 
-                # from pathlib import Path
-                current_script_path = os.path.dirname(os.path.realpath(__file__))
-                sys.path.append(current_script_path)
                 # self.show_info_messagebox(str(self.model_choice_key_words), "warning")
-                from modules.treeisonet.cleanSmallerClusters import applySmallClusterClean
+                from .treeisonet.cleanSmallerClusters import applySmallClusterClean
 
                 self.progressUpdated.emit(10)
 
@@ -484,10 +473,7 @@ class WebInterface(QObject):
                 # self.show_info_messagebox("Selected", "warning")
                 pcd = pc.points()
                 pcd_new = np.concatenate([pcd[:,:3], treefilter[:, np.newaxis]], axis=1)
-                current_script_path = os.path.dirname(os.path.realpath(__file__))
-                sys.path.append(current_script_path)
-
-                from modules.filter.createDTM import createDtm
+                from .filter.createDTM import createDtm
                 if tileEnable:
                     tile_size = np.array([tileSize, tileSize])
                     buffer_size = np.array([bufferSize, bufferSize])
@@ -548,7 +534,7 @@ class WebInterface(QObject):
                 print(f"Using model: {model_name}")
 
                 # Configure paths
-                config_file = os.path.join(self.current_directory, f'modules/treeisonet/{model_name}.json')
+                config_file = os.path.join(self.current_directory, 'treeisonet', f'{model_name}.json')
                 model_path = os.path.join(self.model_local_path, f"{model_name}.pth")
 
                 # Check if model exists
@@ -556,7 +542,7 @@ class WebInterface(QObject):
                     return False
 
                 # Import DL filter module
-                from modules.treeisonet.treeLoc import treeLoc
+                from .treeisonet.treeLoc import treeLoc
 
                 self.progressUpdated.emit(5)
 
@@ -632,7 +618,7 @@ class WebInterface(QObject):
                 self.progressUpdated.emit(80)
                 QApplication.instance().processEvents()
 
-                from modules.treeisonet.treeLoc import postPeakExtraction
+                from .treeisonet.treeLoc import postPeakExtraction
                 pred_treeloc_tops = postPeakExtraction(
                     pred_treeloc_conf_rads[pred_treeloc_conf_rads[:, -2] > conf_thresh],
                     K=5,
@@ -722,7 +708,7 @@ class WebInterface(QObject):
                 pred_treeloc_rad = np.array(pc.getScalarField(rad_field).asArray()).astype(np.float32)
                 pred_treeloc_conf_rads = np.concatenate([pcd[:, :3], pred_treeloc_conf[:, np.newaxis], pred_treeloc_rad[:, np.newaxis]], axis=1)
 
-                from modules.treeisonet.treeLoc import postPeakExtraction
+                from .treeisonet.treeLoc import postPeakExtraction
 
                 # Set progress to 5%
                 self.progressUpdated.emit(5)
@@ -809,7 +795,7 @@ class WebInterface(QObject):
             print(f"Using model: {model_name}")
 
             # Configure paths
-            config_file = os.path.join(self.current_directory, f'modules/treeisonet/{model_name}.json')
+            config_file = os.path.join(self.current_directory, 'treeisonet', f'{model_name}.json')
             model_path = os.path.join(self.model_local_path, f"{model_name}.pth")
 
             # Check if model exists
@@ -847,7 +833,7 @@ class WebInterface(QObject):
                     return False
 
                 # Import DL filter module
-                from modules.treeisonet.treeOff import treeOff
+                from .treeisonet.treeOff import treeOff
 
                 # Set progress to 0%
                 self.progressUpdated.emit(5)
@@ -972,7 +958,7 @@ class WebInterface(QObject):
                     self.progressUpdated.emit(0)
                     return False
 
-                from modules.treeisonet.stemCluster import shortestpath3D
+                from .treeisonet.stemCluster import shortestpath3D
 
                 # Create and configure the worker
                 worker = Worker(shortestpath3D,
@@ -1063,7 +1049,7 @@ class WebInterface(QObject):
                     stemoff_abg = stemoff
                     treefilter_ind = None
 
-                from modules.treeisonet.crownCluster import init_cutpursuit
+                from .treeisonet.crownCluster import init_cutpursuit
 
                     # print("Starting init_segs")
                     # init_segs, n_segs = init_cutpursuit(pcd_abg, K=K, reg_strength=reg_strength, resolution=resolution,progress_callback=wrapped_callback)
@@ -1102,7 +1088,7 @@ class WebInterface(QObject):
         try:
             init_segs, n_segs = results
 
-            from modules.treeisonet.crownCluster import shortestpath3D
+            from .treeisonet.crownCluster import shortestpath3D
             pred_itc = shortestpath3D(pcd_abg, stemoff_abg, init_segs, min_res=resolution,max_isolated_distance=max_gap)
             print("Finished clustering")
             itc = np.zeros(len(pc.points()), dtype=np.int32)
@@ -1151,7 +1137,7 @@ class WebInterface(QObject):
             print(f"Using model: {model_name}")
 
             # Configure paths
-            config_file = os.path.join(self.current_directory, f'modules/treeisonet/{model_name}.json')
+            config_file = os.path.join(self.current_directory, 'treeisonet', f'{model_name}.json')
             model_path = os.path.join(self.model_local_path, f"{model_name}.pth")
 
             # Check if model exists
@@ -1170,9 +1156,7 @@ class WebInterface(QObject):
                     return False
 
                 # Import DL filter module
-                # current_script_path = os.path.dirname(os.path.realpath(__file__))
-                # sys.path.append(current_script_path)
-                from modules.treeisonet.crownOff import crownOff
+                from .treeisonet.crownOff import crownOff
                 # Set progress to 0%
                 self.progressUpdated.emit(5)
 
@@ -1270,7 +1254,7 @@ class WebInterface(QObject):
                 pcd = pc.points()
 
 
-                from modules.treeisonet.treeStat import treeStat
+                from .treeisonet.treeStat import treeStat
 
                 # Set progress to 0%
                 self.progressUpdated.emit(5)
@@ -1343,7 +1327,7 @@ class WebInterface(QObject):
                     pcd_with_class = pcd_with_class[branch_ind]
 
                 # Import QSM module
-                from modules.qsm import applyQSM
+                from .qsm import applyQSM
 
                 # Set progress to 0%
                 self.progressUpdated.emit(5)
@@ -1443,7 +1427,7 @@ class WebInterface(QObject):
                     pcd_with_class = pcd_with_class[branch_ind]
 
                 # Import QSM module
-                from modules.qsm import applyQSM
+                from .qsm import applyQSM
 
                 # Set progress to 0%
                 self.progressUpdated.emit(5)
@@ -2269,13 +2253,10 @@ class TreeAIBoxNative(QMainWindow):
         self.tin_image = ScalableImage(self._img("treeisonet_tls.jpg"))
         lv.addWidget(self.tin_image, 2)
         # Render the network-structure diagram as a true vector (SVG) chart.
-        # Qt's SVG engine only supports SVG Tiny (no <style>/CSS), so we prefer the
-        # flattened dl_visualization_qt.svg (CSS classes inlined as attributes),
-        # falling back to the original if the flattened one isn't present.
+        # Qt's SVG engine only supports SVG Tiny (no <style>/CSS), so the packaged
+        # dl_visualization_qt.svg has its CSS classes inlined as attributes.
         base_dir = os.path.dirname(os.path.realpath(__file__))
         svg_path = os.path.join(base_dir, "dl_visualization_qt.svg")
-        if not os.path.exists(svg_path):
-            svg_path = os.path.join(base_dir, "dl_visualization.svg")
         try:
             if os.path.exists(svg_path):
                 chart = SelectableSvgChart(svg_path)
@@ -2762,17 +2743,24 @@ class TreeAIBoxNative(QMainWindow):
 _treeaibox_window = None
 
 
-def _launch():
+def launch():
+    """Open the TreeAIBox window, or bring the existing one back to the front."""
     global _treeaibox_window
     app = QApplication.instance()
     running_inside_cc = app is not None  # CloudCompare already has a QApplication
 
     if app is None:
-        # Standalone (run outside CloudCompare): we own the app + event loop.
+        # Standalone (python -m treeaibox.gui): we own the app + event loop.
         app = QApplication(sys.argv)
 
-    _treeaibox_window = TreeAIBoxNative()
-    _treeaibox_window.show()
+    if _treeaibox_window is None:
+        _treeaibox_window = TreeAIBoxNative()
+    if _treeaibox_window.isMinimized():
+        _treeaibox_window.showNormal()
+    else:
+        _treeaibox_window.show()
+    _treeaibox_window.raise_()
+    _treeaibox_window.activateWindow()
 
     if not running_inside_cc:
         # Only drive our own loop when standalone. Inside CloudCompare we must
@@ -2783,5 +2771,5 @@ def _launch():
 
 
 if __name__ == "__main__":
-    _launch()
+    launch()
 

@@ -114,15 +114,9 @@ def filterPoints(config_file, pcd, model_path, if_bottom_only=True,use_efficient
     num_classes = configs["model"]["num_classes"]+1
     #define and load the 3D segformer model
     if use_efficient:
-        try:
-            from vox3DESegFormer import Segformer#efficient segformer
-        except ImportError:
-            from .vox3DESegFormer import Segformer
+        from .vox3DESegFormer import Segformer#efficient segformer
     else:
-        try:
-            from vox3DSegFormer import Segformer
-        except ImportError:
-            from .vox3DSegFormer import Segformer
+        from .vox3DSegFormer import Segformer
     
     model = Segformer(
         block3d_size=nbmat_sz,
