@@ -1,23 +1,29 @@
-# The versions TreeAIBox is validated with (CloudCompare's Python 3.12).
+# The versions TreeAIBox is validated with, for the Python versions CloudCompare
+# embeds: 3.12 and earlier, and 3.13.
 #
 # pyproject.toml says WHAT the package needs; this file says WHICH versions.
-# Both installers pass it to pip as a constraint, so every install gets the
+# The installer passes it to pip as a constraint, so every install gets the
 # same set:
 #
 #     pip install -c constraints.txt ...
 #
 # Not listed, on purpose:
 #   PySide6  must equal the Qt version of the CloudCompare it runs in. The
-#            installers read that version from CloudCompare and pin it.
+#            installer reads that version from CloudCompare and pins it.
 #   scipy    the validated release (1.17.1) needs Python 3.11+, but older
 #            CloudCompare builds embed Python 3.10, so pip picks one that fits.
 
-# From the PyTorch index (CUDA or CPU build), chosen by the installers.
-torch==2.5.1
-torchvision==0.20.1
+# From the PyTorch index; the installer chooses the CUDA or CPU build. These
+# three have no single release for every Python: 2.5.1 and 1.26.4 stop at
+# Python 3.12, and Python 3.13 starts at 2.6.0 and NumPy 2.
+torch==2.5.1; python_version < "3.13"
+torch==2.6.0; python_version >= "3.13"
+torchvision==0.20.1; python_version < "3.13"
+torchvision==0.21.0; python_version >= "3.13"
+numpy==1.26.4; python_version < "3.13"
+numpy==2.2.6; python_version >= "3.13"
 
 requests==2.32.4
-numpy==1.26.4
 numpy_indexed==0.3.7
 numpy_groupies==0.11.3
 timm==1.0.15

@@ -1,11 +1,16 @@
 ; TreeAIBox - CloudCompare Python Plugin Installer (Windows)
 ; NSIS script for a no-admin, per-user installer.
 ;
-; This installer does NOT write into Program Files. Instead it:
+; This installer does NOT write into Program Files. It unpacks install.py, the
+; TreeAIBox wheel and constraints.txt, and runs install.py with CloudCompare's
+; own Python. install.py (the same script macOS, Linux and developers use):
+;   * reads the Python version of the CloudCompare that was found or chosen,
 ;   * builds an isolated virtual environment in %LOCALAPPDATA%\TreeAIBox\env
-;     (created from CloudCompare's embedded Python so the version matches),
-;   * installs the TreeAIBox package (the wheel bundled in this installer) and
-;     its dependencies there, at the versions listed in constraints.txt,
+;     from that Python (anew, when an existing one was built for another version),
+;   * installs the PyTorch build that exists for that Python and that the NVIDIA
+;     driver supports (the CPU build otherwise), the TreeAIBox package and its
+;     dependencies at the versions listed in constraints.txt, and the PySide6
+;     release of CloudCompare's Qt version,
 ;   * points CloudCompare at the venv by writing EnvType=Local + EnvPath in HKCU.
 ;
 ; CloudCompare's Python plugin then finds TreeAIBox by itself: the package
@@ -49,13 +54,9 @@ InstallDir "$LOCALAPPDATA\TreeAIBox"
 
 Var CCPath          ; CloudCompare application folder (for embedded python + Qt)
 Var PythonPath      ; CloudCompare's embedded python.exe (venv base)
-Var PyBaseDir       ; folder containing the embedded python (has Lib\ and DLLs\)
 Var VenvDir         ; the venv root we create
-Var VenvPython      ; the venv's python.exe
 Var CCPathText
 Var CCPathFound
-Var HasNvidiaGPU
-Var QtVersion
 Var IsInstalled     ; "1" if a previous TreeAIBox install was detected
 Var ReinstallRadio
 Var UninstallRadio
@@ -84,8 +85,8 @@ Page custom CCPathSelection CCPathSelectionLeave
 !define ARP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\TreeAIBox"
 
 ; ---- Convert backslashes to forward slashes --------------------------------
-; CloudCompare stores EnvPath with forward slashes. Needed by the installer
-; (to write it) and by the uninstaller (to recognise its own value).
+; CloudCompare stores EnvPath with forward slashes. Needed by the uninstaller
+; to recognise its own value.
 !macro Func_ToForwardSlashes un
 Function ${un}ToForwardSlashes
     Exch $R0
@@ -109,7 +110,6 @@ Function ${un}ToForwardSlashes
         Exch $R0
 FunctionEnd
 !macroend
-!insertmacro Func_ToForwardSlashes ""
 !insertmacro Func_ToForwardSlashes "un."
 
 ; ---- Find CloudCompare (only to locate its embedded python + Qt) -----------
@@ -130,22 +130,16 @@ FunctionEnd
 
 Function .onInit
     StrCpy $CCPathFound "0"
-    StrCpy $HasNvidiaGPU "0"
-
-    ; GPU detection (chooses CUDA vs CPU torch).
-    FileOpen $0 "$TEMP\check_nvidia.bat" w
-    FileWrite $0 '@echo off$\r$\n'
-    FileWrite $0 'wmic path win32_VideoController get name | findstr /i "NVIDIA" > nul$\r$\n'
-    FileWrite $0 'if %ERRORLEVEL% EQU 0 (exit 0) else (exit 1)$\r$\n'
-    FileClose $0
-    nsExec::ExecToStack '"$TEMP\check_nvidia.bat"'
-    Pop $0
-    ${If} $0 == "0"
-        StrCpy $HasNvidiaGPU "1"
-    ${EndIf}
-    Delete "$TEMP\check_nvidia.bat"
-
     Call FindCloudCompare
+
+    ; A CloudCompare folder given on the command line (for unattended installs):
+    ;     TreeAIBox_Plugin_Installer.exe /S /CC=D:\Apps\CloudCompare
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/CC=" $1
+    ${IfNot} ${Errors}
+        StrCpy $CCPath $1
+    ${EndIf}
 
     ; --- Detect an existing TreeAIBox install (choice shown on its own page) -
     StrCpy $IsInstalled "0"
@@ -213,11 +207,7 @@ Function CCPathSelection
     ${EndIf}
     Pop $0
 
-    ${If} $HasNvidiaGPU == "1"
-        ${NSD_CreateLabel} 0 70u 100% 24u "NVIDIA GPU detected: the CUDA build of PyTorch will be installed."
-    ${Else}
-        ${NSD_CreateLabel} 0 70u 100% 24u "No NVIDIA GPU detected: the CPU build of PyTorch will be installed (slower)."
-    ${EndIf}
+    ${NSD_CreateLabel} 0 70u 100% 36u "The installer reads the Python version of this CloudCompare and installs the matching packages: the PyTorch build for an NVIDIA GPU when its driver supports one, otherwise the CPU build."
     Pop $0
 
     nsDialogs::Show
@@ -246,46 +236,20 @@ Function CCPathSelectionLeave
     Abort
 FunctionEnd
 
-; ---- Detect CloudCompare's exact Qt version (pin PySide6 to it) ------------
-; PySide6 X.Y.Z bundles Qt X.Y.Z, so we read the full major.minor.patch from
-; Qt6Core.dll and install that exact PySide6 release.
-Function DetectQtVersion
-    Push $R0
-    Push $R1
-    Push $R2
-    Push $R3
-    StrCpy $QtVersion ""
-    IfFileExists "$CCPath\Qt6Core.dll" 0 QtFallback
-    GetDLLVersion "$CCPath\Qt6Core.dll" $R0 $R1
-    ; $R0 high dword = (major<<16)|minor ; $R1 low dword = (patch<<16)|build
-    IntOp $R2 $R0 >> 16          ; major
-    IntOp $R3 $R0 & 0x0000FFFF   ; minor
-    IntOp $R0 $R1 >> 16          ; patch
-    ${If} $R2 == ""
-        Goto QtFallback
-    ${EndIf}
-    StrCpy $QtVersion "$R2.$R3.$R0"
-    DetailPrint "CloudCompare Qt detected: $QtVersion (pinning PySide6 to $QtVersion)"
-    Goto QtDone
-    QtFallback:
-    StrCpy $QtVersion "6.8.3"
-    DetailPrint "Could not read Qt6Core.dll version; using fallback PySide6 $QtVersion"
-    QtDone:
-    Pop $R3
-    Pop $R2
-    Pop $R1
-    Pop $R0
-FunctionEnd
-
 Section "Install TreeAIBox (user)" SecInstall
     StrCpy $VenvDir "$LOCALAPPDATA\TreeAIBox\env"
-    StrCpy $VenvPython "$VenvDir\Scripts\python.exe"
+    ; Also set here, for an unattended install that shows no page.
+    StrCpy $PythonPath "$CCPath\plugins\Python\python.exe"
+    ${IfNot} ${FileExists} "$PythonPath"
+        MessageBox MB_ICONEXCLAMATION|MB_OK "CloudCompare's embedded Python was not found at:$\r$\n$PythonPath" /SD IDOK
+        SetErrorLevel 2
+        Abort
+    ${EndIf}
 
-    Call DetectQtVersion
-
-    ; --- Unpack what pip needs: the TreeAIBox wheel and the version list -----
+    ; --- Unpack what the install needs ---------------------------------------
     InitPluginsDir
     SetOutPath "$PLUGINSDIR"
+    File "install.py"
     File "constraints.txt"
     File "dist\${WHEEL}"
 
@@ -293,65 +257,15 @@ Section "Install TreeAIBox (user)" SecInstall
     SetOutPath "$LOCALAPPDATA\TreeAIBox"
     File "LICENSE.txt"
 
-    ; --- Build the virtual environment from CloudCompare's embedded Python ---
-    DetailPrint "Creating virtual environment at $VenvDir ..."
-
-    ; Folder holding CloudCompare's embedded python (its Lib\ and DLLs\).
-    ${GetParent} "$PythonPath" $PyBaseDir
-
-    FileOpen $0 "$TEMP\treeaibox_install.bat" w
-    FileWrite $0 '@echo off$\r$\n'
-    FileWrite $0 'if not exist "$VenvPython" ("$PythonPath" -m venv "$VenvDir")$\r$\n'
-    FileWrite $0 'if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%$\r$\n'
-
-    ; Make the venv self-contained: copy the embedded interpreter's standard
-    ; library (Lib\, EXCLUDING site-packages) and DLLs\ into the venv.
-    ; CloudCompare sets PYTHONHOME to the venv root and loads the stdlib from
-    ; <venv>\Lib with its own interpreter; a normal Windows venv lacks the stdlib
-    ; there, causing "Failed to initialize Python codec of the filesystem
-    ; encoding" (CloudCompare issue #2093). We must NOT copy the base
-    ; site-packages (it holds CloudCompare's own/old packages) or it would
-    ; pollute the venv's isolated site-packages -- hence the xcopy exclude file.
-    FileWrite $0 'echo Making the environment self-contained...$\r$\n'
-    FileWrite $0 '> "$TEMP\taibox_xcopy_exclude.txt" echo \site-packages\$\r$\n'
-    FileWrite $0 'if not exist "$VenvDir\Lib\encodings" (xcopy /E /I /Q /Y /EXCLUDE:$TEMP\taibox_xcopy_exclude.txt "$PyBaseDir\Lib" "$VenvDir\Lib" >nul)$\r$\n'
-    FileWrite $0 'if exist "$PyBaseDir\DLLs" (xcopy /E /I /Q /Y "$PyBaseDir\DLLs" "$VenvDir\DLLs" >nul)$\r$\n'
-    FileWrite $0 'del "$TEMP\taibox_xcopy_exclude.txt" >nul 2>&1$\r$\n'
-
-    FileWrite $0 '"$VenvPython" -m pip install --upgrade pip$\r$\n'
-
-    ; PyTorch (CUDA or CPU build), at the version constraints.txt names.
-    ; --force-reinstall keeps a re-run self-repairing; --no-deps takes only
-    ; these two wheels from the PyTorch index, everything else comes from PyPI.
-    ${If} $HasNvidiaGPU == "1"
-        FileWrite $0 'echo Installing CUDA PyTorch...$\r$\n'
-        FileWrite $0 '"$VenvPython" -m pip install --force-reinstall --no-deps -c "$PLUGINSDIR\constraints.txt" torch torchvision --index-url https://download.pytorch.org/whl/cu121$\r$\n'
-    ${Else}
-        FileWrite $0 'echo Installing CPU PyTorch...$\r$\n'
-        FileWrite $0 '"$VenvPython" -m pip install --force-reinstall --no-deps -c "$PLUGINSDIR\constraints.txt" torch torchvision --index-url https://download.pytorch.org/whl/cpu$\r$\n'
-    ${EndIf}
-    FileWrite $0 'if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%$\r$\n'
-
-    ; The plugin itself. --force-reinstall --no-deps always lays down the code
-    ; from this installer, even when the same version is already present.
-    FileWrite $0 'echo Installing TreeAIBox ${VERSION} ...$\r$\n'
-    FileWrite $0 '"$VenvPython" -m pip install --force-reinstall --no-deps "$PLUGINSDIR\${WHEEL}"$\r$\n'
-    FileWrite $0 'if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%$\r$\n'
-
-    ; Its dependencies, plus PySide6 pinned to CloudCompare's exact Qt version
-    ; (PySide6 X.Y.Z = Qt X.Y.Z). No --force-reinstall here: that would replace
-    ; the PyTorch build chosen above with the default one from PyPI.
-    FileWrite $0 'echo Installing dependencies and PySide6 for Qt $QtVersion ...$\r$\n'
-    FileWrite $0 '"$VenvPython" -m pip install -c "$PLUGINSDIR\constraints.txt" "PySide6==$QtVersion" "$PLUGINSDIR\${WHEEL}[gui,cli]"$\r$\n'
-    FileWrite $0 'if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%$\r$\n'
-    FileClose $0
-
-    DetailPrint "Installing Python packages (this can take several minutes)..."
-    nsExec::ExecToLog '"$TEMP\treeaibox_install.bat"'
+    ; --- Build the environment and install the packages ----------------------
+    ; install.py does all of it, run by CloudCompare's own Python (see the top of
+    ; this file). -u shows its lines as they are printed.
+    DetailPrint "Installing TreeAIBox ${VERSION} (this can take several minutes)..."
+    nsExec::ExecToLog '"$PythonPath" -u "$PLUGINSDIR\install.py" --cc-python "$PythonPath" --env "$VenvDir" --wheel "$PLUGINSDIR\${WHEEL}"'
     Pop $0
-    Delete "$TEMP\treeaibox_install.bat"
     ${If} $0 != "0"
-        MessageBox MB_ICONEXCLAMATION|MB_OK "Failed to install Python packages (exit code $0). See the log above."
+        MessageBox MB_ICONEXCLAMATION|MB_OK "The installation did not finish (exit code $0). See the log above." /SD IDOK
+        SetErrorLevel 1
         Abort
     ${EndIf}
 
@@ -360,17 +274,6 @@ Section "Install TreeAIBox (user)" SecInstall
     ; file is gone CloudCompare skips that entry and drops it the next time it
     ; saves its settings, so the registry list needs no editing here.
     RMDir /r "$LOCALAPPDATA\TreeAIBox\Plugins"
-
-    ; --- Point CloudCompare at the venv (HKCU) ------------------------------
-    DetailPrint "Configuring CloudCompare to use the TreeAIBox environment..."
-
-    ; EnvType must be "Local" and EnvPath is the venv ROOT (contains pyvenv.cfg).
-    Push "$VenvDir"
-    Call ToForwardSlashes
-    Pop $R3
-    WriteRegStr HKCU "${CC_REG_KEY}" "EnvType" "Local"
-    WriteRegStr HKCU "${CC_REG_KEY}" "EnvPath" "$R3"
-    DetailPrint "EnvType=Local, EnvPath=$R3"
 
     ; Uninstaller (per-user) + "Apps & features" registration.
     WriteUninstaller "$LOCALAPPDATA\TreeAIBox\Uninstall.exe"
