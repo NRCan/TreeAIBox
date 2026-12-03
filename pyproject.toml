@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "treeaibox"
+version = "1.1"
+description = "Deep-learning LiDAR tools for forest and tree analysis, delivered as a CloudCompare plugin"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "CC-BY-NC-4.0"
+license-files = ["LICENSE.txt"]
+authors = [{ name = "Zhouxin Xi" }]
+
+# What the code imports. Versions are deliberately left open here: the set the
+# plugin is validated with lives in constraints.txt, which the installers apply.
+dependencies = [
+    "numpy",
+    "scipy",
+    "torch",
+    "timm",
+    "requests",
+    "numpy-indexed",
+    "numpy-groupies",
+    "cut-pursuit-py",
+    "circle-fit",
+    "scikit-learn",
+    "scikit-image",
+]
+
+[project.optional-dependencies]
+# The window toolkit. Inside CloudCompare its version must equal the Qt that
+# CloudCompare ships, so the installers pin it at install time.
+gui = ["PySide6"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/NRCan/TreeAIBox"
+Issues = "https://github.com/NRCan/TreeAIBox/issues"
+
+# CloudCompare's Python plugin loads every class registered in this group.
+[project.entry-points."cloudcompare.plugins"]
+TreeAIBox = "treeaibox.cc_plugin:TreeAIBox"

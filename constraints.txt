@@ -1,0 +1,27 @@
+# The versions TreeAIBox is validated with (CloudCompare's Python 3.12).
+#
+# pyproject.toml says WHAT the package needs; this file says WHICH versions.
+# Both installers pass it to pip as a constraint, so every install gets the
+# same set:
+#
+#     pip install -c constraints.txt ...
+#
+# Not listed, on purpose:
+#   PySide6  must equal the Qt version of the CloudCompare it runs in. The
+#            installers read that version from CloudCompare and pin it.
+#   scipy    the validated release (1.17.1) needs Python 3.11+, but older
+#            CloudCompare builds embed Python 3.10, so pip picks one that fits.
+
+# From the PyTorch index (CUDA or CPU build), chosen by the installers.
+torch==2.5.1
+torchvision==0.20.1
+
+requests==2.32.4
+numpy==1.26.4
+numpy_indexed==0.3.7
+numpy_groupies==0.11.3
+timm==1.0.15
+cut_pursuit_py==1.0.12
+circle_fit==0.2.1
+scikit-learn==1.6.1
+scikit-image==0.25.2

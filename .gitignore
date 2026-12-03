@@ -11,6 +11,8 @@ __pycache__/
 *.egg-info/
 .venv/
 env/
+dist/
+.pytest_cache/
 
 # MkDocs build output
 site/
