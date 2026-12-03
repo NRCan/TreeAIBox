@@ -2193,12 +2193,12 @@ class TreeAIBoxNative(QMainWindow):
             self.tf_resolution.value())
 
     def _apply_treefiltering(self):
-        is_als = self.tf_als.isChecked()
         # Re-assert this tab's selected model (web UI reads it at apply time).
         if self.tf_models.current():
             self.backend.getSelectedModel(self.tf_models.current())
-        # Mirror the web UI: treefilter component, bottom-only when ALS, subfolder 'filter'.
-        self.backend.compFilter(self.gpu_global.isChecked(), "treefilter", is_als, "filter")
+        # As in the web UI: the TLS and UAV models classify the slab above the ground
+        # (bottom only); the ALS models classify the whole height.
+        self.backend.compFilter(self.gpu_global.isChecked(), "treefilter", not self.tf_als.isChecked(), "filter")
 
     # ===================== TreeisoNet tab =====================
     def _build_treeisonet_tab(self):
@@ -2623,8 +2623,8 @@ class TreeAIBoxNative(QMainWindow):
     def _apply_urbanfiltering(self):
         if self.uf_models.current():
             self.backend.getSelectedModel(self.uf_models.current())
-        # Urban scene multi-class filter; mirrors the web 'urbanfilter' component.
-        self.backend.compFilter(self.gpu_global.isChecked(), "urbanfilter", False, "filter")
+        # Urban scene multi-class filter; bottom only, as the web 'urbanfilter' component was.
+        self.backend.compFilter(self.gpu_global.isChecked(), "urbanfilter", True, "filter")
 
     # ===================== About tab =====================
     def _build_about_tab(self):
