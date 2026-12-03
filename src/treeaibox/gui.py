@@ -43,10 +43,10 @@ class ProcessEvents:
         return progress
 
 
-# Add this worker class to run time-consuming tasks in the background
+# Runs a time-consuming task in a background thread
 class Worker(QThread):
     progressUpdated = Signal(int)
-    finished = Signal(bool, object)
+    done = Signal(bool, object)  # (success, result); QThread.finished still means "the thread has ended"
     errorOccurred = Signal(str)
 
     def __init__(self, task_function, *args, **kwargs):
@@ -70,10 +70,24 @@ class Worker(QThread):
 
             # Execute the task
             self.result = self.task_function(*self.args, **self.kwargs)
-            self.finished.emit(True, self.result)
+            self.done.emit(True, self.result)
         except Exception as e:
             self.errorOccurred.emit(str(e))
-            self.finished.emit(False, None)
+            self.done.emit(False, None)
+
+    def run_until_finished(self):
+        """Start the task and return once its thread has ended.
+
+        Inside CloudCompare the main thread keeps Python's interpreter lock
+        whenever it is idle, so a Python thread only advances in the moments the
+        main thread happens to be running Python code: a task that needs a second
+        on its own then never finishes. An event loop run from Python gives the
+        lock up for as long as it runs, and the windows stay responsive meanwhile.
+        """
+        loop = QEventLoop()
+        self.finished.connect(loop.quit)
+        self.start()
+        loop.exec()
 
 class WebInterface(QObject):
     # Signals for communication with JS
@@ -107,16 +121,22 @@ class WebInterface(QObject):
         # Create a process events helper
         self.process_events = ProcessEvents()
 
-        # Keep track of worker threads
+        # Workers that are running right now
         self.workers = []
 
+    def run_worker(self, worker):
+        """Run a worker to completion. While it runs it is listed in
+        self.workers, so that closing the window can stop it."""
+        self.workers.append(worker)
+        worker.run_until_finished()
+        self.workers.remove(worker)
+
     def cleanup(self):
-        """Clean up resources"""
+        """Stop the workers that are still running"""
         for worker in self.workers:
             if worker.isRunning():
                 worker.terminate()
                 worker.wait(3000)
-        self.workers.clear()
     
     def __del__(self):
         """Destructor to ensure cleanup"""
@@ -232,14 +252,10 @@ class WebInterface(QObject):
         # Create and configure the worker
         worker = Worker(download_task)
         worker.progressUpdated.connect(self.progressUpdated)
-        worker.finished.connect(lambda success, result:self._handle_download_result(success, result, model_name))
+        worker.done.connect(lambda success, result:self._handle_download_result(success, result, model_name))
         worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error downloading model: {error}", "error"))
 
-        # Keep a reference to the worker
-        self.workers.append(worker)
-        worker.start()
-
-        # Return True to indicate download started (not completed)
+        self.run_worker(worker)
         return True
 
     def _handle_download_result(self, success, result, model_name):
@@ -345,14 +361,12 @@ class WebInterface(QObject):
                     progress_callback=self.process_events
                 )
                 worker.progressUpdated.connect(self.progressUpdated)
-                worker.finished.connect(
+                worker.done.connect(
                     lambda success, labels: self._handle_compFilter_result(success, labels, pc, component_type))
                 worker.errorOccurred.connect(
                     lambda error: self.showNotification.emit(f"Error in {component_type} processing: {error}", "error"))
 
-                # Keep a reference to the worker
-                self.workers.append(worker)
-                worker.start()
+                self.run_worker(worker)
 
                 return True
 
@@ -579,14 +593,12 @@ class WebInterface(QObject):
                                 progress_callback=self.process_events
                                 )
                 worker.progressUpdated.connect(self.progressUpdated)
-                worker.finished.connect(lambda success, preds:
+                worker.done.connect(lambda success, preds:
                                         self._handle_treeLoc_result(success, preds, pc,if_stem,treefilter_ind,conf_thresh,max_gap,min_rad,nms_thresh))
                 worker.errorOccurred.connect(lambda error:
                                              self.showNotification.emit(f"Error in TreeLoc processing: {error}","error"))
 
-                # Keep a reference to the worker
-                self.workers.append(worker)
-                worker.start()
+                self.run_worker(worker)
 
                 return True
 
@@ -727,14 +739,12 @@ class WebInterface(QObject):
                                 progress_callback=self.process_events
                                 )
                 worker.progressUpdated.connect(self.progressUpdated)
-                worker.finished.connect(lambda success, pred_treelocs:
+                worker.done.connect(lambda success, pred_treelocs:
                                         self._handle_postRefineTreeLoc_result(success, pred_treelocs, pc))
                 worker.errorOccurred.connect(lambda error:
                                              self.showNotification.emit(f"Error in TreeLoc processing: {error}", "error"))
 
-                # Keep a reference to the worker
-                self.workers.append(worker)
-                worker.start()
+                self.run_worker(worker)
 
                 return True
 
@@ -859,13 +869,11 @@ class WebInterface(QObject):
                                 progress_callback=self.process_events
                                 )
                 worker.progressUpdated.connect(self.progressUpdated)
-                worker.finished.connect(lambda success, preds:
+                worker.done.connect(lambda success, preds:
                                         self._handle_treeOff_result(success, preds, pc, treefilter_ind))
                 worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error in TreeOff processing: {error}","error"))
 
-                # Keep a reference to the worker
-                self.workers.append(worker)
-                worker.start()
+                self.run_worker(worker)
 
                 return True
 
@@ -971,12 +979,10 @@ class WebInterface(QObject):
                                 )
 
                 worker.progressUpdated.connect(self.progressUpdated)
-                worker.finished.connect(lambda success, preds:self._handle_stemClusterSP_result(success, preds, pc))
+                worker.done.connect(lambda success, preds:self._handle_stemClusterSP_result(success, preds, pc))
                 worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error in clustering stem points: {str(error)}", "error"))
 
-                # Keep a reference to the worker
-                self.workers.append(worker)
-                worker.start()
+                self.run_worker(worker)
 
                 return True
         except Exception as e:
@@ -1066,12 +1072,10 @@ class WebInterface(QObject):
                 # Create and configure the worker
                 worker = Worker(init_cutpursuit,pcd_abg, min_res=resolution, K=K, reg_strength=reg_strength, progress_callback=self.process_events)
                 worker.progressUpdated.connect(self.progressUpdated)
-                worker.finished.connect(lambda success, results:self._handle_crownClusterSP_result(success, results, pc,pcd_abg,treefilter_ind, stemoff_abg,resolution,max_gap))
+                worker.done.connect(lambda success, results:self._handle_crownClusterSP_result(success, results, pc,pcd_abg,treefilter_ind, stemoff_abg,resolution,max_gap))
                 worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error in clustering crowns to stems: {str(error)}", "error"))
 
-                # Keep a reference to the worker
-                self.workers.append(worker)
-                worker.start()
+                self.run_worker(worker)
                 return True
 
         except Exception as e:
@@ -1187,12 +1191,10 @@ class WebInterface(QObject):
                                 progress_callback=self.process_events
                                 )
                 worker.progressUpdated.connect(self.progressUpdated)
-                worker.finished.connect(lambda success, preds: self._handle_crownoff_result(success, preds, pc,treefilter_ind))
+                worker.done.connect(lambda success, preds: self._handle_crownoff_result(success, preds, pc,treefilter_ind))
                 worker.errorOccurred.connect(lambda error: self.showNotification.emit(f"Error in crownoff processing: {error}", "error"))
 
-                # Keep a reference to the worker
-                self.workers.append(worker)
-                worker.start()
+                self.run_worker(worker)
 
                 return True
 
@@ -2729,12 +2731,7 @@ class TreeAIBoxNative(QMainWindow):
         return split
 
     def closeEvent(self, event):
-        if hasattr(self.backend, "workers"):
-            for w in self.backend.workers:
-                if w.isRunning():
-                    w.terminate()
-                    w.wait(3000)
-            self.backend.workers.clear()
+        self.backend.cleanup()
         super().closeEvent(event)
 
 
