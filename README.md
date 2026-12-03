@@ -64,7 +64,7 @@ CloudCompare ships its **own embedded Python**, so you do **not** need to instal
 > ℹ️ **Internet access is required** — the installer downloads the AI/runtime packages (≈ 2.5 GB with CUDA).
 > 🔁 **After updating CloudCompare, simply run the installer again** — when CloudCompare's Python version has changed, it builds the environment anew for it.
 
-### 🪟 Windows — one-click installer (recommended)
+### 🖥️ Windows — one-click installer (recommended)
 
 1. Install the latest **CloudCompare** from [cloudcompare.org/release](https://www.cloudcompare.org/release/).
 2. Download **`TreeAIBox_Plugin_Installer.exe`** from the [releases page](https://github.com/NRCan/TreeAIBox/releases).
@@ -432,7 +432,7 @@ CloudCompare embarque **son propre Python intégré** : vous n'avez donc **pas**
 > ℹ️ **Un accès Internet est requis** — l'installateur télécharge les paquets IA/exécution (≈ 2,5 Go avec CUDA).
 > 🔁 **Après une mise à jour de CloudCompare, relancez simplement l'installateur** — si la version de Python de CloudCompare a changé, il reconstruit l'environnement pour celle-ci.
 
-### 🪟 Windows — installateur en un clic (recommandé)
+### 🖥️ Windows — installateur en un clic (recommandé)
 
 1. Installez la dernière version de **CloudCompare** depuis [cloudcompare.org/release](https://www.cloudcompare.org/release/).
 2. Téléchargez **`TreeAIBox_Plugin_Installer.exe`** depuis la [page des releases](https://github.com/NRCan/TreeAIBox/releases).
