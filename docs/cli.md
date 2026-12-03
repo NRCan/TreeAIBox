@@ -27,6 +27,10 @@ In an environment made by the TreeAIBox installer it is already there:
 A CUDA GPU with about 3 GB of free memory is recommended. Without one, add
 `--cpu`; expect minutes instead of seconds.
 
+The package is validated with Python 3.12 (PyTorch 2.5.1, NumPy 1.26) and
+Python 3.13 (PyTorch 2.6.0, NumPy 2.2), the versions recent CloudCompare builds
+embed; both give the same results on the example clips.
+
 ## Steps
 
 Each step reads a LAS/LAZ file and writes a copy with one more field, named as
@@ -40,7 +44,7 @@ step; if something is missing, the command says which step to run.
 | `urbanfilter` | a model | | field `urbanfilter`: ground, vegetation, car, wiring, fence, pole, building |
 | `stemcls` | a model | `treefilter` (some models) | field `stemcls`: 2 = stem, 1 = other |
 | `branchcls` | a model | | field `branchcls`: 2 = wood (stem and branches), 1 = other |
-| `clean` | | `stemcls` | field `stemcls` without the stem points of small clusters |
+| `clean` | | `stemcls` | field `stemcls` without the stem points of small clusters (fewer than `--min-points` cells of a 3 cm grid, farther than `--max-gap` metres from the rest) |
 | `treeloc` | a model | `treefilter`, `stemcls` | text file, one `x y z` row per tree: the tree base, or the tree top for data without visible stems |
 | `stemcluster` | | `stemcls`, tree locations | field `stemoff`: tree id of each stem point |
 | `crownoff` | a model | `treefilter`, `stemcls`, tree locations or `stemoff` | field `itc`: tree id, 0 = none |
@@ -176,7 +180,7 @@ tls_plot.laz          PASS  dtm                                                 
 tls_plot.laz          PASS  treeisonet_tls_boreal_stemcls_sam2_3D_128_4cm_GPU3GB            70,181 of 1,086,161 points in class 2
 tls_plot.laz          PASS  treeisonet_tls_boreal_stemcls_esegformer3D_128_4cm_GPU3GB       67,451 of 1,086,161 points in class 2
 tls_plot.laz          PASS  treeisonet_tls_boreal_stemcls_esegformer3D_128_10cm_GPU3GB      76,416 of 1,086,161 points in class 2
-tls_plot.laz          PASS  clean                                                           69,969 of 1,086,161 points in class 2
+tls_plot.laz          PASS  clean                                                           70,058 of 1,086,161 points in class 2
 tls_plot.laz          PASS  treeisonet_tls_boreal_treeloc_sam2_3D_128_10cm_GPU3GB           6 tree locations
 tls_plot.laz          PASS  treeisonet_tls_boreal_treeloc_esegformer3D_128_10cm_GPU3GB      6 tree locations
 tls_plot.laz          PASS  stemcluster                                                     6 trees from 6 locations, 0.0% of the points unassigned

@@ -10,7 +10,7 @@ This aligns with the idea that agentic AI should first break down tasks into sub
 
 ## 📖 Overview
 
-TreeAIBox brings together four core LiDAR-processing workflows in a single GUI:
+TreeAIBox brings together five LiDAR-processing workflows in a single GUI. What changed in each version is in the [release notes](CHANGELOG.md).
 
 - **TreeFiltering**  
   Supervised deep-learning filtering to separate understory and overstory points.
@@ -30,8 +30,8 @@ TreeAIBox brings together four core LiDAR-processing workflows in a single GUI:
 
 ## 🚀 Features
 
-- **20+ pretrained AI models**  
-  Downloadable from a remote server; mostly lightweight or distilled versions, fine-tuned with carefully annotated datasets.
+- **35 pretrained AI models**  
+  13 new models based on SAM 2.1 and 22 lightweight or distilled SegFormer models, fine-tuned with carefully annotated datasets; downloaded from the GitHub release when first used.
   
 - **3D targeted**  
   Operates directly on raw 3D point clouds—no CHM or raster inputs—using voxel-based AI architectures for both training and inference.
@@ -51,6 +51,9 @@ TreeAIBox brings together four core LiDAR-processing workflows in a single GUI:
 - **Open source**  
   Fully Python-based (except for pretrained model files); outputs include scalar fields, point clouds, and exportable files.
   
+- **Command line**  
+  The `treeaibox` command runs every step on LAS/LAZ files without CloudCompare, and `treeaibox test` checks every model and step on small example clouds.
+  
 - **Windows installer**  
   Installs the TreeAIBox package and everything it needs into its own environment; CloudCompare then lists the plugin by itself.
 
@@ -59,7 +62,7 @@ TreeAIBox brings together four core LiDAR-processing workflows in a single GUI:
 CloudCompare ships its **own embedded Python**, so you do **not** need to install Python yourself. Pick your operating system below.
 
 > ℹ️ **Internet access is required** — the installer downloads the AI/runtime packages (≈ 2.5 GB with CUDA).
-> 🔁 **After updating CloudCompare, simply run the installer again** — it repairs the plugin for the new Python version.
+> 🔁 **After updating CloudCompare, simply run the installer again** — when CloudCompare's Python version has changed, it builds the environment anew for it.
 
 ### 🪟 Windows — one-click installer (recommended)
 
@@ -67,7 +70,7 @@ CloudCompare ships its **own embedded Python**, so you do **not** need to instal
 2. Download **`TreeAIBox_Plugin_Installer.exe`** from the [releases page](https://github.com/NRCan/TreeAIBox/releases).
 3. **Double-click** it and follow the prompts — **no administrator rights needed**.
 
-The installer auto-detects CloudCompare and your NVIDIA GPU (installs CUDA PyTorch, otherwise CPU PyTorch), builds an isolated environment in your user folder (`%LOCALAPPDATA%\TreeAIBox`), installs the TreeAIBox package with all its dependencies and the matching PySide6 (Qt) version, and points CloudCompare at the environment automatically. Because everything lives in your user folder rather than inside CloudCompare, it is not disturbed when CloudCompare is upgraded. Restart CloudCompare when it finishes, then launch **TreeAIBox** from the **Plugins** list on the Python plugin toolbar.
+The installer finds CloudCompare (or takes the folder you select), reads its Python version, and installs the packages validated for that version: CloudCompare builds with Python 3.12 and with Python 3.13 are both supported. For an NVIDIA GPU it installs the CUDA build of PyTorch that the graphics driver supports, otherwise the CPU build. It builds an isolated environment in your user folder (`%LOCALAPPDATA%\TreeAIBox`), installs the TreeAIBox package with all its dependencies and the matching PySide6 (Qt) version, and points CloudCompare at the environment automatically. Because everything lives in your user folder rather than inside CloudCompare, it is not disturbed when CloudCompare is upgraded. Restart CloudCompare when it finishes, then launch **TreeAIBox** from the **Plugins** list on the Python plugin toolbar.
 
 ### 🍎 macOS
 
@@ -93,15 +96,17 @@ The installer auto-detects CloudCompare and your NVIDIA GPU (installs CUDA PyTor
 "<CloudCompare-python>" install.py --recreate  # rebuild the environment from scratch
 ```
 
-Then point CloudCompare at the printed environment via **Plugins → Python Plugin → Show Settings → "local"**.
+On Windows the script sets CloudCompare to use the environment. On macOS and Linux, point CloudCompare at the printed environment via **Plugins → Python Plugin → Show Settings → "local"**.
+
+The Windows installer can run unattended: `TreeAIBox_Plugin_Installer.exe /S`, with `/CC=<CloudCompare folder>` when CloudCompare is not in its default place.
 
 > **Note for maintainers:** TreeAIBox is a standard Python package: metadata in `pyproject.toml`, code in `src/treeaibox`.
 >
 > - **Version** — the `version` field of `pyproject.toml`; nothing else repeats it (the Windows installer reads it when it is compiled).
-> - **Dependencies** — named in `pyproject.toml`. The versions the plugin is validated with are pinned in `constraints.txt`, which both installers pass to pip.
+> - **Dependencies** — named in `pyproject.toml`. The versions the plugin is validated with are pinned in `constraints.txt`, per Python version where one release does not cover them all (PyTorch and NumPy: one set up to Python 3.12, one for 3.13).
 > - **CloudCompare integration** — the package declares a `cloudcompare.plugins` entry point (`treeaibox.cc_plugin:TreeAIBox`). CloudCompare's Python plugin discovers it in its active environment, so there is no script to register.
 > - **Windows installer** — the `.exe` is compiled from `CloudCompare_Python_Plugin.nsi` and bundles the package wheel. Build both from the repository root: `python -m pip wheel --no-deps -w dist .`, then `makensis CloudCompare_Python_Plugin.nsi`. The `.exe` is distributed via [Releases](https://github.com/NRCan/TreeAIBox/releases), not committed to the repository.
-> - **macOS/Linux/advanced** — `install.py` installs the package straight from this folder; there is no build step. It and the `.nsi` each carry their own install steps, so a change to one does not change the other.
+> - **One install routine** — `install.py` does the installing everywhere: it reads CloudCompare's Python and Qt versions, builds the environment, chooses the PyTorch build and installs the packages. Run from the repository it installs the source of this folder; the Windows `.exe` bundles it with the wheel and runs it with CloudCompare's Python.
 > - **Tests** — `pytest`, run with the TreeAIBox environment's Python.
 > - **Running without CloudCompare** — `python -m treeaibox.gui` opens the window on its own, for interface work.
 
@@ -145,7 +150,7 @@ The `treeaibox` command runs every step of the plugin on LAS/LAZ files without C
 - A model has one name: its settings file, its weight file on the [v1.0 release](https://github.com/NRCan/TreeAIBox/releases/tag/v1.0) and its weight file on disk are all `<name>` plus an extension.  
 - Model weights, logs & outputs in `C:\Users\USERNAME\AppData\Local\CloudCompare\TreeAIBox\`. Set the environment variable `TREEAIBOX_MODELS` to keep the weights in another folder.
 
-The table below summarizes the voxel resolution and GPU memory used by the current AI models, categorized by sensor type, task, component, and scene:
+The table below summarizes the voxel resolution and GPU memory used by the SegFormer models, categorized by sensor type, task, component, and scene. The SAM 2.1-based models are listed in [docs/cli.md](docs/cli.md#sam-21-based-models).
 
 <table>
   <thead>
@@ -301,6 +306,7 @@ TreeAIBox-main
 │   dl_visualization.svg                                            # The DL network structure diagram (source)
 │   LICENSE.txt                                                     # License file
 │   README.md                                                       # README
+│   CHANGELOG.md                                                    # Release notes
 │   TODO.md                                                         # To-do list
 ├───docs                                                            # Documentation pages
 ├───examples                                                        # Small example clouds for `treeaibox test`
@@ -311,6 +317,8 @@ TreeAIBox-main
         │   cli.py                                                  # The `treeaibox` command
         │   gui.py                                                  # Main program of TreeAIBox (native PySide6 UI)
         │   steps.py                                                # Every step as a function of arrays; the window and the command both call it
+        │   storage.py                                              # Where the model weights are kept and downloaded from
+        │   pointio.py                                              # LAS/LAZ reading and writing for the command
         │   model_zoo.json                                          # List of available trained DL model file names
         │   dl_visualization_qt.svg                                 # Qt-compatible diagram (CSS inlined; used by the UI)
         ├───img                                                     # Icons and images used by the plugin GUI
@@ -371,7 +379,7 @@ Cela s’inscrit dans l’idée que l’IA agentielle devrait d’abord décompo
 
 ## 📖 Vue d’ensemble
 
-TreeAIBox regroupe quatre flux de travail LiDAR essentiels dans une seule interface :
+TreeAIBox regroupe cinq flux de travail LiDAR dans une seule interface. Les changements de chaque version figurent dans les [notes de version](CHANGELOG.md#notes-de-version).
 
 - **TreeFiltering**  
   Filtrage supervisé par apprentissage profond pour séparer les points de sous-étage et de sur-étage.
@@ -390,8 +398,8 @@ TreeAIBox regroupe quatre flux de travail LiDAR essentiels dans une seule interf
 
 ## 🚀 Fonctionnalités
 
-- **Plus de 20 modèles IA préentraînés**  
-  Téléchargeables depuis un serveur distant ; versions légères ou distillées, ajustées sur des jeux de données annotés avec soin.
+- **35 modèles IA préentraînés**  
+  13 nouveaux modèles basés sur SAM 2.1 et 22 modèles SegFormer légers ou distillés, ajustés sur des jeux de données annotés avec soin ; téléchargés depuis la release GitHub à la première utilisation.
 
 - **3D ciblé**  
   Fonctionne directement sur des nuages de points 3D bruts — pas d’entrée CHM ou raster — utilisant des architectures IA basées sur les voxels pour l’entraînement et l’inférence.
@@ -411,6 +419,9 @@ TreeAIBox regroupe quatre flux de travail LiDAR essentiels dans une seule interf
 - **Open source**  
   Entièrement basé en Python (à l’exception des fichiers de modèles préentraînés) ; sorties : champs scalaires, nuages de points et fichiers exportables.
 
+- **Ligne de commande**  
+  La commande `treeaibox` exécute chaque étape sur des fichiers LAS/LAZ sans CloudCompare, et `treeaibox test` vérifie chaque modèle et chaque étape sur de petits nuages d'exemple.
+  
 - **Installateur Windows**  
   Installe le paquet TreeAIBox et tout ce dont il a besoin dans son propre environnement ; CloudCompare affiche ensuite le plugin de lui-même.
 
@@ -419,7 +430,7 @@ TreeAIBox regroupe quatre flux de travail LiDAR essentiels dans une seule interf
 CloudCompare embarque **son propre Python intégré** : vous n'avez donc **pas** besoin d'installer Python vous-même. Choisissez votre système d'exploitation ci-dessous.
 
 > ℹ️ **Un accès Internet est requis** — l'installateur télécharge les paquets IA/exécution (≈ 2,5 Go avec CUDA).
-> 🔁 **Après une mise à jour de CloudCompare, relancez simplement l'installateur** — il répare le plugin pour la nouvelle version de Python.
+> 🔁 **Après une mise à jour de CloudCompare, relancez simplement l'installateur** — si la version de Python de CloudCompare a changé, il reconstruit l'environnement pour celle-ci.
 
 ### 🪟 Windows — installateur en un clic (recommandé)
 
@@ -427,7 +438,7 @@ CloudCompare embarque **son propre Python intégré** : vous n'avez donc **pas**
 2. Téléchargez **`TreeAIBox_Plugin_Installer.exe`** depuis la [page des releases](https://github.com/NRCan/TreeAIBox/releases).
 3. **Double-cliquez** dessus et suivez les instructions — **aucun droit administrateur requis**.
 
-L'installateur détecte CloudCompare et votre GPU NVIDIA (installe PyTorch CUDA, sinon PyTorch CPU), crée un environnement isolé dans votre dossier utilisateur (`%LOCALAPPDATA%\TreeAIBox`), installe le paquet TreeAIBox avec toutes ses dépendances et la version de PySide6 (Qt) correspondante, et pointe CloudCompare vers cet environnement automatiquement. Comme tout réside dans votre dossier utilisateur plutôt que dans CloudCompare, une mise à jour de CloudCompare ne le perturbe pas. Redémarrez CloudCompare une fois terminé, puis lancez **TreeAIBox** depuis la liste **Plugins** de la barre d'outils du plugin Python.
+L'installateur trouve CloudCompare (ou prend le dossier que vous sélectionnez), lit sa version de Python et installe les paquets validés pour cette version : les versions de CloudCompare avec Python 3.12 et avec Python 3.13 sont toutes deux prises en charge. Pour un GPU NVIDIA, il installe la version CUDA de PyTorch que le pilote graphique prend en charge, sinon la version CPU. Il crée un environnement isolé dans votre dossier utilisateur (`%LOCALAPPDATA%\TreeAIBox`), installe le paquet TreeAIBox avec toutes ses dépendances et la version de PySide6 (Qt) correspondante, et pointe CloudCompare vers cet environnement automatiquement. Comme tout réside dans votre dossier utilisateur plutôt que dans CloudCompare, une mise à jour de CloudCompare ne le perturbe pas. Redémarrez CloudCompare une fois terminé, puis lancez **TreeAIBox** depuis la liste **Plugins** de la barre d'outils du plugin Python.
 
 ### 🍎 macOS
 
@@ -453,15 +464,17 @@ L'installateur détecte CloudCompare et votre GPU NVIDIA (installe PyTorch CUDA,
 "<python-de-CloudCompare>" install.py --recreate  # reconstruit l'environnement de zéro
 ```
 
-Pointez ensuite CloudCompare vers l'environnement affiché via **Plugins → Python Plugin → Show Settings → « local »**.
+Sous Windows, le script règle CloudCompare pour utiliser l'environnement. Sous macOS et Linux, pointez CloudCompare vers l'environnement affiché via **Plugins → Python Plugin → Show Settings → « local »**.
+
+L'installateur Windows peut s'exécuter sans intervention : `TreeAIBox_Plugin_Installer.exe /S`, avec `/CC=<dossier de CloudCompare>` lorsque CloudCompare n'est pas à son emplacement par défaut.
 
 > **Remarque pour les mainteneurs :** TreeAIBox est un paquet Python standard : métadonnées dans `pyproject.toml`, code dans `src/treeaibox`.
 >
 > - **Version** — le champ `version` de `pyproject.toml` ; rien d'autre ne la répète (l'installateur Windows la lit à la compilation).
-> - **Dépendances** — nommées dans `pyproject.toml`. Les versions avec lesquelles le plugin est validé sont fixées dans `constraints.txt`, que les deux installateurs transmettent à pip.
+> - **Dépendances** — nommées dans `pyproject.toml`. Les versions avec lesquelles le plugin est validé sont fixées dans `constraints.txt`, par version de Python lorsqu'une seule version ne les couvre pas toutes (PyTorch et NumPy : un jeu jusqu'à Python 3.12, un pour 3.13).
 > - **Intégration à CloudCompare** — le paquet déclare un point d'entrée `cloudcompare.plugins` (`treeaibox.cc_plugin:TreeAIBox`). Le plugin Python de CloudCompare le découvre dans son environnement actif : il n'y a aucun script à enregistrer.
 > - **Installateur Windows** — le `.exe` est compilé à partir de `CloudCompare_Python_Plugin.nsi` et embarque le wheel du paquet. Construisez les deux depuis la racine du dépôt : `python -m pip wheel --no-deps -w dist .`, puis `makensis CloudCompare_Python_Plugin.nsi`. Le `.exe` est distribué via les [Releases](https://github.com/NRCan/TreeAIBox/releases), et non versionné dans le dépôt.
-> - **macOS/Linux/avancé** — `install.py` installe le paquet directement depuis ce dossier, sans étape de compilation. Lui et le `.nsi` portent chacun leurs propres étapes d'installation : modifier l'un ne modifie pas l'autre.
+> - **Une seule routine d'installation** — `install.py` fait l'installation partout : il lit les versions de Python et de Qt de CloudCompare, construit l'environnement, choisit la version de PyTorch et installe les paquets. Lancé depuis le dépôt, il installe le code source de ce dossier ; le `.exe` Windows l'embarque avec le wheel et l'exécute avec le Python de CloudCompare.
 > - **Tests** — `pytest`, exécuté avec le Python de l'environnement TreeAIBox.
 > - **Exécution sans CloudCompare** — `python -m treeaibox.gui` ouvre la fenêtre seule, pour le travail sur l'interface.
 
@@ -503,7 +516,7 @@ La commande `treeaibox` exécute chaque étape du plugin sur des fichiers LAS/LA
 * Un modèle a un seul nom : son fichier de réglages, son fichier de poids sur la [release v1.0](https://github.com/NRCan/TreeAIBox/releases/tag/v1.0) et son fichier de poids sur le disque s'appellent tous `<nom>` plus une extension.
 * Poids des modèles, journaux et sorties dans `C:\Users\USERNAME\AppData\Local\CloudCompare\TreeAIBox\`. Définissez la variable d'environnement `TREEAIBOX_MODELS` pour garder les poids dans un autre dossier.
 
-Le tableau ci-dessous résume la résolution voxel et la mémoire GPU utilisée par les modèles IA actuels, classés par type de capteur, tâche, composant et scène :
+Le tableau ci-dessous résume la résolution voxel et la mémoire GPU utilisée par les modèles SegFormer, classés par type de capteur, tâche, composant et scène. Les modèles basés sur SAM 2.1 sont listés dans [docs/cli.md](docs/cli.md#sam-21-based-models) (en anglais).
 
 <table>
   <thead>
@@ -658,6 +671,7 @@ TreeAIBox-main
 │   dl_visualization.svg                            # Diagramme de la structure du réseau DL (source)
 │   LICENSE.txt                                     # Fichier de licence
 │   README.md                                       # README
+│   CHANGELOG.md                                    # Notes de version
 │   TODO.md                                         # Liste de tâches
 ├───docs                                            # Pages de documentation
 ├───examples                                        # Petits nuages d’exemple pour `treeaibox test`
@@ -668,6 +682,8 @@ TreeAIBox-main
         │   cli.py                                  # La commande `treeaibox`
         │   gui.py                                  # Programme principal (UI native PySide6)
         │   steps.py                                # Chaque étape comme fonction de tableaux ; appelée par la fenêtre et par la commande
+        │   storage.py                              # Emplacement et téléchargement des poids des modèles
+        │   pointio.py                              # Lecture et écriture LAS/LAZ pour la commande
         │   model_zoo.json                          # Liste des modèles DL disponibles
         │   dl_visualization_qt.svg                 # Diagramme compatible Qt (CSS intégré ; utilisé par l’UI)
         ├───img                                     # Icônes et images de l’interface
