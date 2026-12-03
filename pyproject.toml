@@ -32,6 +32,8 @@ dependencies = [
 # The window toolkit. Inside CloudCompare its version must equal the Qt that
 # CloudCompare ships, so the installers pin it at install time.
 gui = ["PySide6"]
+# Reading and writing LAS/LAZ files, for the `treeaibox` command.
+cli = ["laspy[lazrs]"]
 
 [dependency-groups]
 dev = ["pytest"]
@@ -39,6 +41,9 @@ dev = ["pytest"]
 [project.urls]
 Homepage = "https://github.com/NRCan/TreeAIBox"
 Issues = "https://github.com/NRCan/TreeAIBox/issues"
+
+[project.scripts]
+treeaibox = "treeaibox.cli:main"
 
 # CloudCompare's Python plugin loads every class registered in this group.
 [project.entry-points."cloudcompare.plugins"]

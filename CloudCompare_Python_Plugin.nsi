@@ -342,7 +342,7 @@ Section "Install TreeAIBox (user)" SecInstall
     ; (PySide6 X.Y.Z = Qt X.Y.Z). No --force-reinstall here: that would replace
     ; the PyTorch build chosen above with the default one from PyPI.
     FileWrite $0 'echo Installing dependencies and PySide6 for Qt $QtVersion ...$\r$\n'
-    FileWrite $0 '"$VenvPython" -m pip install -c "$PLUGINSDIR\constraints.txt" "PySide6==$QtVersion" "$PLUGINSDIR\${WHEEL}[gui]"$\r$\n'
+    FileWrite $0 '"$VenvPython" -m pip install -c "$PLUGINSDIR\constraints.txt" "PySide6==$QtVersion" "$PLUGINSDIR\${WHEEL}[gui,cli]"$\r$\n'
     FileWrite $0 'if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%$\r$\n'
     FileClose $0
 

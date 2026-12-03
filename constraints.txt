@@ -25,3 +25,7 @@ cut_pursuit_py==1.0.12
 circle_fit==0.2.1
 scikit-learn==1.6.1
 scikit-image==0.25.2
+
+# For the `treeaibox` command (LAS/LAZ files).
+laspy==2.7.0
+lazrs==0.8.2

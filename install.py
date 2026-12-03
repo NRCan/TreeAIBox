@@ -345,7 +345,8 @@ def install_torch(py: Path, gpu_mode: str) -> None:
 
 
 def install_package(py: Path, qt_version: str) -> None:
-    """Install TreeAIBox itself, its remaining dependencies, and PySide6.
+    """Install TreeAIBox itself (window and command line), its remaining
+    dependencies, and PySide6.
 
     PySide6 X.Y.Z bundles Qt X.Y.Z, so pinning it to the host's Qt makes the
     plugin's Qt identical to CloudCompare's, which native widgets need to work
@@ -353,7 +354,7 @@ def install_package(py: Path, qt_version: str) -> None:
     package's requirement, so pip leaves that build in place.
     """
     print(f"[*] Installing TreeAIBox with PySide6 {qt_version} (CloudCompare's Qt) ...")
-    pip(py, "install", "-c", str(CONSTRAINTS), f"PySide6=={qt_version}", f"{HERE}[gui]")
+    pip(py, "install", "-c", str(CONSTRAINTS), f"PySide6=={qt_version}", f"{HERE}[gui,cli]")
 
 
 def verify(py: Path) -> bool:

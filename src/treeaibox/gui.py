@@ -11,6 +11,8 @@ from PySide6.QtCore import QUrl, QObject, Slot, Signal, QByteArray, QThread, QEv
 from PySide6.QtGui import QDesktopServices, QClipboard
 from PySide6.QtWidgets import QMessageBox
 
+from . import storage
+
 # Uses PySide6 (not PyQt6) because its bundled Qt tracks the exact version
 # CloudCompare ships. The UI is built from native QtWidgets (no QtWebEngine):
 # an embedded web view cannot render inside CloudCompare's process, so the GUI
@@ -114,14 +116,7 @@ class WebInterface(QObject):
 
     def get_model_storage_dir(self):
         """Create and return the model storage directory path"""
-        if os.name == 'nt':  # Windows
-            appdata_dir = Path(os.getenv('LOCALAPPDATA'))
-        else:  # macOS, Linux, etc.
-            appdata_dir = Path.home() / '.local' / 'share'
-
-        model_dir = appdata_dir / 'CloudCompare' / 'TreeAIBox' / 'models'
-        model_dir.mkdir(parents=True, exist_ok=True)
-        return str(model_dir)
+        return str(storage.models_dir())
 
     def get_log_storage_dir(self):
         """Create and return the log storage directory path"""
