@@ -10,7 +10,7 @@ from PySide6.QtCore import QUrl, QObject, Slot, Signal, QByteArray, QThread, QEv
 from PySide6.QtGui import QDesktopServices, QClipboard
 from PySide6.QtWidgets import QMessageBox
 
-from . import storage
+from . import sam3d, storage
 
 # Uses PySide6 (not PyQt6) because its bundled Qt tracks the exact version
 # CloudCompare ships. The UI is built from native QtWidgets (no QtWebEngine):
@@ -76,10 +76,9 @@ class WebInterface(QObject):
         self.log_local_path = self.get_log_storage_dir()
         self.current_directory = os.path.dirname(os.path.realpath(__file__))
 
-        # Load model names
-        self.model_json_path = os.path.join(self.current_directory, "model_zoo.json")
-        with open(self.model_json_path, 'r') as f:
-            self.model_names = json.load(f)
+        # Model names: the SAM 2-based models, then the SegFormer ones
+        with open(os.path.join(self.current_directory, "model_zoo.json"), 'r') as f:
+            self.model_names = list(sam3d.SETTINGS) + json.load(f)
 
         # Check CUDA availability
         self.is_cuda_available = torch.cuda.is_available()
@@ -213,6 +212,113 @@ class WebInterface(QObject):
 
 
 
+    def confirmCloudSize(self, pcd, block_extent):
+        """Ask before a run over more than 600 blocks; False if the user declines."""
+        block_sz = np.prod(np.floor((np.max(pcd[:, :2], axis=0) - np.min(pcd[:, :2], axis=0)) / block_extent[:2]).astype(np.int32))
+        if block_sz <= 600:
+            return True
+        response = QMessageBox.question(None, "Confirmation Required", f"The point cloud is quite large — ({int(block_sz)} blocks) at the current voxel resolution — and may take a long time to process. Do you want to continue?",
+                                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if response != QMessageBox.StandardButton.Yes:
+            self.showNotification.emit("Operation cancelled by user", "info")
+            return False
+        return True
+
+    def showField(self, pc, name, values):
+        """Store per-point values as scalar field `name` of the cloud and display it."""
+        index = pc.getScalarFieldIndexByName(name)
+        if index < 0:
+            index = pc.addScalarField(name)
+        pc.getScalarField(index).asArray()[:] = values
+        pc.getScalarField(index).computeMinAndMax()  # must be called before the scalar field is updated in CC
+        pc.setCurrentDisplayedScalarField(index)
+        pc.showSF(True)
+        CC.redrawAll()
+        CC.updateUI()
+
+    def showLocations(self, pc, locations):
+        """Add tree locations to the cloud as its child cloud `<cloud>_loc`."""
+        loc_pcd = pycc.ccPointCloud(f"{pc.getName()}_loc")
+        for location in locations:
+            loc_pcd.addPoint(cccorelib.CCVector3(location[0], location[1], location[2]))
+        loc_pcd.setPointSize(16)
+        pc.addChild(loc_pcd)
+        CC.addToDB(loc_pcd)
+        CC.redrawAll()
+        CC.updateUI()
+
+    def treeLocations(self, pc):
+        """The cloud's tree locations: its latest child cloud with "_loc" in the name
+        (TreeLoc names its result `<cloud>_loc`), or None if it has none."""
+        children = [pc.getChild(i) for i in range(pc.getChildrenNumber())]
+        found = [c for c in children if type(c).__name__ == 'ccPointCloud' and "_loc" in c.getName()]
+        return np.array(found[-1].points()) if found else None
+
+    @Slot(str, bool, result=bool)
+    def applySam3d(self, model_name, use_gpu):
+        """Run a SAM 2-based model on the selected point cloud(s).
+
+        Which step the model is, which points it works on and where its result
+        goes all come from the model's settings, so one routine serves every step.
+        """
+        if not self.checkSelection():
+            return False
+
+        settings = sam3d.SETTINGS[model_name]
+        task = settings["task"]
+        if not self.checkModelExistence(os.path.join(self.model_local_path, f"{model_name}.pth"), model_name):
+            return False
+
+        try:
+            for pc in CC.getSelectedEntities():
+                if self.checkPointCloudType(type(pc).__name__):
+                    return False
+
+                pcd = pc.points()
+                block_extent = np.array(settings["voxel_resolution_in_meter"]) * np.array(settings["voxel_number_in_block"])
+                if not self.confirmCloudSize(pcd, block_extent):
+                    return False
+
+                # Everything the task reads from CloudCompare is collected here, on the main thread
+                fields = {}
+                for name in sam3d.NEEDS.values():
+                    index = pc.getScalarFieldIndexByName(name)
+                    if index >= 0:
+                        fields[name] = np.array(pc.getScalarField(index).asArray())
+                locations = self.treeLocations(pc) if settings["network"] == "embed" else None
+
+                self.progressUpdated.emit(5)
+                worker = Worker(sam3d.apply, model_name, self.model_local_path,
+                                torch.device("cuda" if use_gpu else "cpu"), pcd, fields.get, locations,
+                                self.progressUpdated.emit)
+                worker.done.connect(lambda success, result, pc=pc: self._handle_sam3d_result(success, result, pc, task))
+                worker.errorOccurred.connect(lambda error: self.showNotification.emit(f"Error in {task} processing: {error}", "error"))
+                self.run_worker(worker)
+            return True
+
+        except Exception as e:
+            self.showNotification.emit(f"Error in {task} processing: {str(e)}", "error")
+            self.progressUpdated.emit(0)
+            return False
+
+    def _handle_sam3d_result(self, success, result, pc, task):
+        """Store a SAM 2-based model's result the way the SegFormer steps store theirs"""
+        if not success or result is None:
+            self.progressUpdated.emit(0)
+            return
+
+        try:
+            self.progressUpdated.emit(100)
+            if task == "treeloc":
+                self.showLocations(pc, result)
+                self.showNotification.emit(f"TreeLoc processing completed for {pc.getName()}: {len(result)} tree locations", "success")
+            else:
+                self.showField(pc, sam3d.FIELD[task], result)
+                self.showNotification.emit(f"{task} processing completed for {pc.getName()}", "success")
+        except Exception as e:
+            self.showNotification.emit(f"Error updating results: {str(e)}", "error")
+            self.progressUpdated.emit(0)
+
     @Slot(bool, str, bool,str, result=bool)
     def compFilter(self, use_gpu, component_type, if_bottom_only=False,subfolder="filter"):
         """Apply component filtering to the selected point cloud using 3D deep learning"""
@@ -248,14 +354,8 @@ class WebInterface(QObject):
                 with open(config_file) as f:
                     model_config = json.load(f)["model"]
                 block_extent = np.array(model_config["voxel_resolution_in_meter"]) * np.array(model_config["voxel_number_in_block"])
-                block_sz=np.prod(np.floor((np.max(pcd[:,:2],axis=0)-np.min(pcd[:,:2],axis=0))/block_extent[:2]).astype(np.int32))
-                if block_sz > 600:
-                    response = QMessageBox.question(None, "Confirmation Required", f"The point cloud is quite large — ({int(block_sz)} blocks) at the current voxel resolution — and may take a long time to process. Do you want to continue?",
-                                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-
-                    if response != QMessageBox.StandardButton.Yes:
-                        self.showNotification.emit("Operation cancelled by user", "info")
-                        return False
+                if not self.confirmCloudSize(pcd, block_extent):
+                    return False
 
                 # Get selected model
                 if not self.selected_model:
@@ -300,20 +400,7 @@ class WebInterface(QObject):
 
         self.progressUpdated.emit(100)
         try:
-            # Update CloudCompare scalar field
-            labels_field = pc.getScalarFieldIndexByName(f"{component_type}")
-            if labels_field < 0:
-                labels_field = pc.addScalarField(f"{component_type}")
-
-            sfArray = pc.getScalarField(labels_field).asArray()
-            sfArray[:] = labels
-            pc.getScalarField(labels_field).computeMinAndMax()
-            pc.setCurrentDisplayedScalarField(labels_field)
-            pc.showSF(True)
-
-            # Update UI
-            CC.redrawAll()
-            CC.updateUI()
+            self.showField(pc, component_type, labels)
 
             self.showNotification.emit(f"TreeFilter processing completed for {pc.getName()}", "success")
 
@@ -557,45 +644,13 @@ class WebInterface(QObject):
                 )
                 # pred_treeloc_conf_rads, pred_treeloc_tops = results
 
-                if pred_treeloc_conf_rads is not None:
-                    # Update the radius scalar field
-                    labels_field = pc.getScalarFieldIndexByName(f"treeloc_radius")
-                    if labels_field < 0:
-                        labels_field = pc.addScalarField(f"treeloc_radius")
-
-                    sfArray = pc.getScalarField(labels_field).asArray()
-                    sfArray[:] = pred_treeloc_conf_rads[:, -1]
-                    pc.getScalarField(labels_field).computeMinAndMax()
-                    pc.setCurrentDisplayedScalarField(labels_field)
-
-                    # Update the confidence scalar field
-                    labels_field = pc.getScalarFieldIndexByName(f"treeloc_conf")
-                    if labels_field < 0:
-                        labels_field = pc.addScalarField(f"treeloc_conf")
-
-                    sfArray = pc.getScalarField(labels_field).asArray()
-                    sfArray[:] = pred_treeloc_conf_rads[:, -2]
-                    pc.getScalarField(labels_field).computeMinAndMax()
-                    pc.setCurrentDisplayedScalarField(labels_field)
-                    pc.showSF(True)
+                self.showField(pc, "treeloc_radius", pred_treeloc_conf_rads[:, -1])
+                self.showField(pc, "treeloc_conf", pred_treeloc_conf_rads[:, -2])
 
             # Set progress to 100%
             self.progressUpdated.emit(100)
-            # Create location point cloud
-            loc_pcd = pycc.ccPointCloud(f"{pc.getName()}_loc")
             self.showNotification.emit(f"Number of tree locations extracted: {str(len(pred_treeloc_tops))}", "error")
-
-            for treeloc_top in pred_treeloc_tops:
-                loc_pcd.addPoint(cccorelib.CCVector3(treeloc_top[0], treeloc_top[1], treeloc_top[2]))
-
-            loc_pcd.setPointSize(16)
-
-            pc.addChild(loc_pcd)
-            CC.addToDB(loc_pcd)
-
-            # Update UI
-            CC.redrawAll()
-            CC.updateUI()
+            self.showLocations(pc, pred_treeloc_tops)
 
             self.showNotification.emit(f"TreeLoc processing completed for {pc.getName()}", "success")
 
@@ -678,21 +733,8 @@ class WebInterface(QObject):
             # Set progress to 100%
             self.progressUpdated.emit(100)
 
-            # Create location point cloud
-            loc_pcd = pycc.ccPointCloud(f"{pc.getName()}_loc")
             self.showNotification.emit(f"Number of tree locations extracted: {str(len(pred_treelocs))}", "error")
-
-            for pred_treeloc in pred_treelocs:
-                loc_pcd.addPoint(cccorelib.CCVector3(pred_treeloc[0], pred_treeloc[1], pred_treeloc[2]))
-
-            loc_pcd.setPointSize(16)
-
-            pc.addChild(loc_pcd)
-            CC.addToDB(loc_pcd)
-
-            # Update UI
-            CC.redrawAll()
-            CC.updateUI()
+            self.showLocations(pc, pred_treelocs)
 
             self.showNotification.emit(f"TreeLoc processing completed for {pc.getName()}", "success")
 
@@ -735,26 +777,9 @@ class WebInterface(QObject):
                 # Get point cloud data
                 pcd = pc.points()
 
-                if pc.getChildrenNumber() == 0:
-                    self.showNotification.emit("Please extract tree locations by running TreeLoc first", "warning")
-                    return False
-
-                iter = 0
-                while (iter < pc.getChildrenNumber()):
-                    if type(pc.getChild(iter)).__name__ == 'ccPointCloud':
-                        break
-                    iter += 1
-                if iter == pc.getChildrenNumber():
-                    self.showNotification.emit(
-                        "Please ensure tree location point cloud placed as a child of the selected point cloud",
-                        "warning")
-                    self.progressUpdated.emit(0)
-                    return False
-
-                treeloc = pc.getChild(iter).points()
-                if len(treeloc) == 0:  # ccPointCloud(point cloud),ccHObject(grouped)
-                    self.showNotification.emit(
-                        "No tree location points. Please extract tree locations by running TreeLoc first", "warning")
+                treeloc = self.treeLocations(pc)
+                if treeloc is None or len(treeloc) == 0:
+                    self.showNotification.emit('Please extract tree locations by running TreeLoc first (they are read from the child cloud named "..._loc")', "warning")
                     self.progressUpdated.emit(0)
                     return False
 
@@ -813,20 +838,7 @@ class WebInterface(QObject):
             else:
                 pred_treeitc = preds
 
-            # Update CloudCompare scalar field
-            labels_field = pc.getScalarFieldIndexByName(f"treeoff")
-            if labels_field < 0:
-                labels_field = pc.addScalarField(f"treeoff")
-
-            sfArray = pc.getScalarField(labels_field).asArray()
-            sfArray[:] = pred_treeitc
-            pc.getScalarField(labels_field).computeMinAndMax()
-            pc.setCurrentDisplayedScalarField(labels_field)
-            pc.showSF(True)
-
-            # Update UI
-            CC.redrawAll()
-            CC.updateUI()
+            self.showField(pc, "treeoff", pred_treeitc)
 
             self.showNotification.emit(f"TreeOff processing completed for {pc.getName()}", "success")
             return True
@@ -860,24 +872,9 @@ class WebInterface(QObject):
                     return False
                 stemcls = np.array(pc.getScalarField(stemcls_field).asArray()).astype(np.int32)
 
-                if pc.getChildrenNumber() == 0:
-                    self.showNotification.emit("Please extract stems locations by running treeloc first", "warning")
-                    self.progressUpdated.emit(0)
-                    return False
-                iter = 0
-                while (iter < pc.getChildrenNumber()):
-                    # self.show_info_messagebox((type(pc.getChild(iter)).__name__), "warning")
-                    if type(pc.getChild(iter)).__name__ == 'ccPointCloud':
-                        break
-                    iter += 1
-                if iter == pc.getChildrenNumber():
-                    self.showNotification.emit("Please ensure stem_base point cloud placed as a child of the selected point cloud", "warning")
-                    self.progressUpdated.emit(0)
-                    return False
-
-                stembase = pc.getChild(iter).points()
-                if len(stembase) == 0:  # ccPointCloud(point cloud),ccHObject(grouped)
-                    self.showNotification.emit("No stem points. Please extract stems locations by running treeloc first", "warning")
+                stembase = self.treeLocations(pc)
+                if stembase is None or len(stembase) == 0:
+                    self.showNotification.emit('Please extract stem locations by running TreeLoc first (they are read from the child cloud named "..._loc")', "warning")
                     self.progressUpdated.emit(0)
                     return False
 
@@ -1127,20 +1124,7 @@ class WebInterface(QObject):
                 pred_treeitc[treefilter_ind] = preds
             else:
                 pred_treeitc = preds
-            # Update CloudCompare scalar field
-            labels_field = pc.getScalarFieldIndexByName("itc")
-            if labels_field < 0:
-                labels_field = pc.addScalarField("itc")
-
-            sfArray = pc.getScalarField(labels_field).asArray()
-            sfArray[:] = pred_treeitc
-            pc.getScalarField(labels_field).computeMinAndMax()
-            pc.setCurrentDisplayedScalarField(labels_field)
-            pc.showSF(True)
-
-            # Update UI
-            CC.redrawAll()
-            CC.updateUI()
+            self.showField(pc, "itc", pred_treeitc)
 
             self.showNotification.emit(f"CrownOff processing completed for {pc.getName()}", "success")
 
@@ -1592,6 +1576,7 @@ TAIBOX_QSS = """
 * { font-family: Arial, sans-serif; font-size: 14px; }
 QMainWindow, QScrollArea, QWidget#page { background: #f5f5f5; color: #222; }
 QWidget { color: #222; }
+QWidget:disabled { color: #aaa; }
 
 /* Header banner */
 QFrame#header { background: #f9f9f9; border-bottom: 1px solid #ddd; }
@@ -1741,15 +1726,16 @@ def _ispin(value, lo, hi, step=1, width=90):
 class ModelSelector(QWidget):
     """Reusable 'Predefined models' row: dropdown + Model path + Download.
 
-    Filters the backend's model list by a name prefix (and optional sensor token)
-    the same way the web UI did, and wires the buttons to the backend slots.
+    Lists the backend's models whose name starts with `prefix` and contains every
+    part `parts_getter()` returns (the sensor, the module, ...) as `_part_`, and
+    wires the buttons to the backend slots.
     """
 
-    def __init__(self, backend, prefix, on_selected, sensor_getter=None, parent=None):
+    def __init__(self, backend, prefix, on_selected, parts_getter=lambda: (), parent=None):
         super().__init__(parent)
         self.backend = backend
         self.prefix = prefix
-        self.sensor_getter = sensor_getter
+        self.parts_getter = parts_getter
         self.on_selected = on_selected
 
         # Grid mirrors .select-option: left column = "Predefined models" label (row 0)
@@ -1780,22 +1766,21 @@ class ModelSelector(QWidget):
         self.refresh()
 
     def refresh(self):
-        """(Re)populate from backend.getModelList(), filtered by prefix + sensor."""
+        """(Re)populate from backend.getModelList(), filtered by prefix + name parts."""
         try:
             data = json.loads(self.backend.getModelList())
             models = data.get("models", [])
         except Exception:
             models = []
-        sensor = self.sensor_getter() if self.sensor_getter else None
+        parts = self.parts_getter()
         self.combo.blockSignals(True)
         self.combo.clear()
-        for m in models:
-            if not m.startswith(self.prefix):
-                continue
-            if sensor and f"_{sensor}_" not in m and not m.startswith(f"{self.prefix}_{sensor}"):
-                continue
-            self.combo.addItem(m)
+        self.combo.addItems([m for m in models
+                             if m.startswith(self.prefix) and all(f"_{part}_" in m for part in parts)])
         self.combo.blockSignals(False)
+        # No model in the list: the selected step does not use one
+        self.combo.setEnabled(self.combo.count() > 0)
+        self.dl_btn.setEnabled(self.combo.count() > 0)
         if self.combo.count():
             self._changed(self.combo.currentText())
 
@@ -2110,7 +2095,7 @@ class TreeAIBoxNative(QMainWindow):
         self.tf_models = ModelSelector(
             self.backend, "treefiltering",
             on_selected=lambda n: None,
-            sensor_getter=self._tf_sensor_token)
+            parts_getter=lambda: (self._tf_sensor_token(),))
         for b in (self.tf_tls, self.tf_uav, self.tf_als):
             b.toggled.connect(lambda _checked: self._tf_sensor_changed())
         lay.addWidget(self.tf_models)
@@ -2149,9 +2134,13 @@ class TreeAIBoxNative(QMainWindow):
             self.tf_resolution.value())
 
     def _apply_treefiltering(self):
+        model = self.tf_models.current()
+        if model in sam3d.SETTINGS:
+            self.backend.applySam3d(model, self.gpu_global.isChecked())
+            return
         # Re-assert this tab's selected model (web UI reads it at apply time).
-        if self.tf_models.current():
-            self.backend.getSelectedModel(self.tf_models.current())
+        if model:
+            self.backend.getSelectedModel(model)
         # As in the web UI: the TLS and UAV models classify the slab above the ground
         # (bottom only); the ALS models classify the whole height.
         self.backend.compFilter(self.gpu_global.isChecked(), "treefilter", not self.tf_als.isChecked(), "filter")
@@ -2207,7 +2196,9 @@ class TreeAIBoxNative(QMainWindow):
         lay.addWidget(self._warn_box(
             "TreeisoNet steps: 1. classify stems (if any), 2. extract tree locations "
             "(stem bases or tree tops), 3. segment stems or trees, and 4. cluster crowns. "
-            "Non-AI methods are also optional. You can manually edit intermediate results."))
+            "Non-AI methods are also optional. You can manually edit intermediate results. "
+            "With a sam2 model, CrownOff3D takes the stems of step 1 and the tree locations "
+            "of step 2 directly, so step 3 is not needed for it."))
 
         # Scene group (Any + Boreal/Mixedwood/Reclamation)
         scene = CollapsibleGroup("Scene", expanded=True)
@@ -2235,7 +2226,8 @@ class TreeAIBoxNative(QMainWindow):
             self.tin_sensor.addButton(b); snr.addWidget(b)
         snr.addStretch()
         sensor.addLayout(snr)
-        vrow = QHBoxLayout()
+        self.tin_vox_w = QWidget()
+        vrow = QHBoxLayout(self.tin_vox_w); vrow.setContentsMargins(0, 0, 0, 0)
         self.tin_vox_custom = QCheckBox("Custom voxel resolution")
         self.tin_vox_xy = _dspin(0, 0, 100, 0.5, 2, 70)
         self.tin_vox_z = _dspin(0, 0, 100, 0.5, 2, 70)
@@ -2246,7 +2238,7 @@ class TreeAIBoxNative(QMainWindow):
         vrow.addWidget(QLabel("XY(m):")); vrow.addWidget(self.tin_vox_xy)
         vrow.addWidget(QLabel("Z(m):")); vrow.addWidget(self.tin_vox_z)
         vrow.addStretch()
-        sensor.addLayout(vrow)
+        sensor.addWidget(self.tin_vox_w)
         for b in (self.tin_tls, self.tin_uav, self.tin_als):
             b.toggled.connect(lambda _c: self._tin_sensor_changed())
         lay.addWidget(sensor)
@@ -2348,8 +2340,9 @@ class TreeAIBoxNative(QMainWindow):
 
         # Model selector
         self.tin_models = ModelSelector(
-            self.backend, "treeisonet", on_selected=lambda n: None,
-            sensor_getter=self._tin_sensor_token)
+            self.backend, "treeisonet", on_selected=self._tin_model_selected,
+            parts_getter=lambda: (self._tin_sensor_token(), self._tin_module_key()))
+        self.tin_module.buttonToggled.connect(lambda _button, checked: checked and self.tin_models.refresh())
         lay.addWidget(self.tin_models)
 
         apply_btn = QPushButton("Apply"); apply_btn.setObjectName("applyBtn")
@@ -2382,6 +2375,15 @@ class TreeAIBoxNative(QMainWindow):
             return "als"
         return "uav"
 
+    def _tin_module_key(self):
+        return next(key for key, (_frame, _content, radio) in self._tin_boxes.items() if radio.isChecked())
+
+    def _tin_model_selected(self, name):
+        """The cut-off ratio, the extraction thresholds and the custom voxel size
+        are settings of the SegFormer models; a sam2 model does not read them."""
+        for widget in (self.tin_cutoff_w, self.tin_als_w, self.tin_vox_w):
+            widget.setEnabled(name not in sam3d.SETTINGS)
+
     def _tin_sensor_changed(self):
         self.tin_image.setImage(self._img(f"treeisonet_{self._tin_sensor_token()}.jpg"))
         self.tin_models.refresh()
@@ -2401,8 +2403,6 @@ class TreeAIBoxNative(QMainWindow):
         for key, (frame, _content, radio) in self._tin_boxes.items():
             on = key in enabled_keys
             frame.setEnabled(on)
-            # mimic .disabled opacity cue
-            frame.setStyleSheet("" if on else "QFrame#moduleBox { color:#aaa; }")
             if not on and radio.isChecked():
                 # move selection to a sensible enabled default
                 for k2, (_f, _c, r2) in self._tin_boxes.items():
@@ -2423,6 +2423,9 @@ class TreeAIBoxNative(QMainWindow):
     def _apply_treeisonet(self):
         gpu = self.gpu_global.isChecked()
         model = self.tin_models.current()
+        if model in sam3d.SETTINGS:
+            self.backend.applySam3d(model, gpu)
+            return
         if model:
             self.backend.getSelectedModel(model)
         if self.tin_m_stemcls.isChecked():
@@ -2474,7 +2477,7 @@ class TreeAIBoxNative(QMainWindow):
         self.wc_image = _img
         self.wc_models = ModelSelector(
             self.backend, "woodcls", on_selected=lambda n: None,
-            sensor_getter=self._wc_comp_token)
+            parts_getter=lambda: (self._wc_comp_token(),))
         lay.addWidget(self.wc_models)
 
         apply_btn = QPushButton("Apply"); apply_btn.setObjectName("applyBtn")
@@ -2491,9 +2494,13 @@ class TreeAIBoxNative(QMainWindow):
         self.wc_models.refresh()
 
     def _apply_woodcls(self):
+        model = self.wc_models.current()
+        if model in sam3d.SETTINGS:
+            self.backend.applySam3d(model, self.gpu_global.isChecked())
+            return
         comp = self._wc_comp_token()  # 'stem' -> stemcls, 'branch' -> branchcls
-        if self.wc_models.current():
-            self.backend.getSelectedModel(self.wc_models.current())
+        if model:
+            self.backend.getSelectedModel(model)
         self.backend.compFilter(self.gpu_global.isChecked(), f"{comp}cls", False, "filter")
 
     # ===================== QSM tab =====================
