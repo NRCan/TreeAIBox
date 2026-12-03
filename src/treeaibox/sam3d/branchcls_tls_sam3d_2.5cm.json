@@ -1,0 +1,26 @@
+{
+  "task": "branchcls",
+  "sensor": "tls",
+  "network": "semantic",
+  "input": "all",
+  "voxel_number_in_block": [
+    128,
+    128,
+    128
+  ],
+  "voxel_resolution_in_meter": [
+    0.025,
+    0.025,
+    0.025
+  ],
+  "decoder_dim": 128,
+  "sam_variant": "b+",
+  "patch_stride": 2,
+  "num_classes": 3,
+  "tiling": "xyz",
+  "overlap_ratio": 0.2,
+  "validation": {
+    "metric": "mIoU",
+    "score": 0.95146
+  }
+}

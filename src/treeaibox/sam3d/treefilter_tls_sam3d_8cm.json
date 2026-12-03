@@ -1,0 +1,26 @@
+{
+  "task": "treefilter",
+  "sensor": "tls",
+  "network": "semantic",
+  "input": "all",
+  "voxel_number_in_block": [
+    128,
+    128,
+    128
+  ],
+  "voxel_resolution_in_meter": [
+    0.08,
+    0.08,
+    0.08
+  ],
+  "decoder_dim": 128,
+  "sam_variant": "b+",
+  "patch_stride": 4,
+  "num_classes": 3,
+  "tiling": "xy",
+  "overlap_ratio": 0.2,
+  "validation": {
+    "metric": "mIoU",
+    "score": 0.99314
+  }
+}

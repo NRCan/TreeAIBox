@@ -1,0 +1,32 @@
+{
+  "task": "treeoff",
+  "sensor": "uav_nonstem",
+  "network": "embed",
+  "input": "tree",
+  "voxel_number_in_block": [
+    128,
+    128,
+    128
+  ],
+  "voxel_resolution_in_meter": [
+    0.1,
+    0.1,
+    0.2
+  ],
+  "decoder_dim": 128,
+  "sam_variant": "b+",
+  "patch_stride": 2,
+  "in_chans": 2,
+  "embed_dim": 3,
+  "normalize": false,
+  "stem_prior": false,
+  "location_radius": 0.5,
+  "anchor": "top",
+  "recovery": "offset",
+  "min_instance_voxels": 20,
+  "overlap_ratio": 0.2,
+  "validation": {
+    "metric": "mIoU",
+    "score": 0.95497
+  }
+}

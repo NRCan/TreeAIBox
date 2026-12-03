@@ -1,0 +1,26 @@
+{
+  "task": "treeloc",
+  "sensor": "uav_stem",
+  "network": "plan",
+  "input": "stem",
+  "voxel_number_in_block": [
+    128,
+    128,
+    128
+  ],
+  "voxel_resolution_in_meter": [
+    0.1,
+    0.1,
+    0.1
+  ],
+  "decoder_dim": 128,
+  "sam_variant": "b+",
+  "patch_stride": 2,
+  "num_classes": 2,
+  "anchor": "base",
+  "search_radius": 0.5,
+  "validation": {
+    "metric": "F1",
+    "score": 96.33601
+  }
+}

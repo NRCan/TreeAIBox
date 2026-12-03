@@ -1,0 +1,38 @@
+{
+  "task": "crownoff",
+  "sensor": "tls",
+  "network": "embed",
+  "input": "tree",
+  "voxel_number_in_block": [
+    128,
+    128,
+    128
+  ],
+  "voxel_resolution_in_meter": [
+    0.15,
+    0.15,
+    0.3
+  ],
+  "decoder_dim": 128,
+  "sam_variant": "b+",
+  "patch_stride": 2,
+  "in_chans": 3,
+  "embed_dim": 16,
+  "normalize": false,
+  "stem_prior": true,
+  "location_radius": 0.5,
+  "anchor": "base",
+  "recovery": "embed",
+  "min_instance_voxels": 20,
+  "overlap_ratio": 0.2,
+  "geo_k": 30,
+  "geo_max2d": 0.8,
+  "geo_max3d": 1.5,
+  "geo_alpha": 50.0,
+  "delta_v": 0.5,
+  "delta_d": 3.0,
+  "validation": {
+    "metric": "mIoU",
+    "score": 0.96605
+  }
+}
