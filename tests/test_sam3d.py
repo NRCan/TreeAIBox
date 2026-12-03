@@ -1,13 +1,13 @@
-"""The SAM 2.1-based models: their settings files, the routine that runs them, and
-(when the weights are in the repository's models folder) a full run of the command
-line on the example clips."""
+"""The SAM 2.1-based models: their settings files and the routine that runs them;
+and (when the weights are in the repository's models folder) a full run of the
+command line, every model and step, on the example clips."""
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
-from treeaibox import cli, sam3d
+from treeaibox import cli, sam3d, steps
 
 ROOT = Path(__file__).parents[1]
 EXAMPLES = ROOT / "examples" / "data"
@@ -16,7 +16,7 @@ STEPS = {"treefilter", "stemcls", "branchcls", "treeloc", "crownoff", "treeoff"}
 
 
 def weights_present():
-    return all((WEIGHTS / f"{name}.pth").is_file() for name in sam3d.SETTINGS)
+    return all((WEIGHTS / f"{name}.pth").is_file() for name in steps.MODELS)
 
 
 def model(task, sensor):
@@ -92,6 +92,6 @@ def test_a_step_names_the_field_it_is_missing(tmp_path, capsys):
 
 @pytest.mark.skipif(not (weights_present() and EXAMPLES.is_dir() and torch.cuda.is_available()),
                     reason="needs the model weights in models/, the example clips and a CUDA GPU")
-def test_every_model_runs_on_the_example_clips(tmp_path):
+def test_every_model_and_step_runs_on_the_example_clips(tmp_path):
     pytest.importorskip("laspy")
     assert cli.main(["test", "--data", str(EXAMPLES), "--out", str(tmp_path), "--models-dir", str(WEIGHTS)]) == 0

@@ -331,7 +331,7 @@ def branchSegmentation(branch_pts,K=5, reg_strength=1.0,resolution=0.0):
         edge_weights=edge_weights,
         Eu=eu.astype(np.uint32),
         Ev=ev.astype(np.uint32),
-        verbose=True
+        verbose=False
     )
     if resolution>0:
         return labels[block_inverse_idx],len(np.unique(labels))

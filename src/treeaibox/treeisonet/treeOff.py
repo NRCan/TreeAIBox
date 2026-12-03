@@ -49,7 +49,6 @@ def treeOff(config_file, pcd, treeloc, model_path, use_cuda=True, progress_callb
         sr_ratios=configs["model"]["SR_ratios"],
         drop_rate=0., drop_path_rate=0.,
     )
-    print("Num params (SegFormer): ", sum(p.numel() for p in model.parameters()))
 
     device = "cuda" if use_cuda else "cpu"
 

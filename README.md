@@ -137,7 +137,7 @@ When isolating ALS individual trees, set an appropriate voxel resolution (e.g., 
 
 ## ⌨️ Command line
 
-The `treeaibox` command runs the SAM 2.1-based models on LAS/LAZ files without CloudCompare, and `treeaibox test` checks every one of them on the small clouds in `examples/data`. A model's weights are downloaded the first time it is used. See [docs/cli.md](docs/cli.md) for the commands and the list of these models with their validation scores.
+The `treeaibox` command runs every step of the plugin on LAS/LAZ files without CloudCompare, with the same code as the window: all the models (SAM 2.1-based and SegFormer), DTM, small-cluster removal, stem and crown clustering, tree statistics and QSM. `treeaibox test` checks every model and step on the small clouds in `examples/data`. A model's weights are downloaded the first time it is used. See [docs/cli.md](docs/cli.md) for the commands and the list of the SAM 2.1-based models with their validation scores.
 
 ## ⚙️ Configuration
 
@@ -310,6 +310,7 @@ TreeAIBox-main
         │   cc_plugin.py                                            # CloudCompare entry point (adds TreeAIBox to the Plugins list)
         │   cli.py                                                  # The `treeaibox` command
         │   gui.py                                                  # Main program of TreeAIBox (native PySide6 UI)
+        │   steps.py                                                # Every step as a function of arrays; the window and the command both call it
         │   model_zoo.json                                          # List of available trained DL model file names
         │   dl_visualization_qt.svg                                 # Qt-compatible diagram (CSS inlined; used by the UI)
         ├───img                                                     # Icons and images used by the plugin GUI
@@ -494,7 +495,7 @@ Lors du traitement des données ALS, définissez une résolution de voxel approp
 
 ## ⌨️ Ligne de commande
 
-La commande `treeaibox` exécute les modèles basés sur SAM 2.1 sur des fichiers LAS/LAZ sans CloudCompare, et `treeaibox test` vérifie chacun d'eux sur les petits nuages de `examples/data`. Les poids d'un modèle sont téléchargés à sa première utilisation. Voir [docs/cli.md](docs/cli.md) (en anglais) pour les commandes et la liste de ces modèles avec leurs scores de validation.
+La commande `treeaibox` exécute chaque étape du plugin sur des fichiers LAS/LAZ sans CloudCompare, avec le même code que la fenêtre : tous les modèles (basés sur SAM 2.1 et SegFormer), MNT, suppression des petits amas, regroupement des tiges et des couronnes, statistiques par arbre et QSM. `treeaibox test` vérifie chaque modèle et chaque étape sur les petits nuages de `examples/data`. Les poids d'un modèle sont téléchargés à sa première utilisation. Voir [docs/cli.md](docs/cli.md) (en anglais) pour les commandes et la liste des modèles basés sur SAM 2.1 avec leurs scores de validation.
 
 ## ⚙️ Configuration
 
@@ -666,6 +667,7 @@ TreeAIBox-main
         │   cc_plugin.py                            # Point d’entrée CloudCompare (ajoute TreeAIBox à la liste Plugins)
         │   cli.py                                  # La commande `treeaibox`
         │   gui.py                                  # Programme principal (UI native PySide6)
+        │   steps.py                                # Chaque étape comme fonction de tableaux ; appelée par la fenêtre et par la commande
         │   model_zoo.json                          # Liste des modèles DL disponibles
         │   dl_visualization_qt.svg                 # Diagramme compatible Qt (CSS intégré ; utilisé par l’UI)
         ├───img                                     # Icônes et images de l’interface

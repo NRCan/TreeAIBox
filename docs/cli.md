@@ -1,14 +1,15 @@
 # Command line
 
-The `treeaibox` command runs the SAM 2.1-based models on LAS/LAZ files, without
-CloudCompare. Use it to check that each model works on your computer, or to
-process files in a script.
+The `treeaibox` command runs the steps of TreeAIBox on LAS/LAZ files, without
+CloudCompare. It runs the same code as the plugin window. Use it to check that
+every model and step works on your computer, or to process files in a script.
 
 ```
-treeaibox models                               # what is installed
-treeaibox test                                 # run every model on the example clips
-treeaibox pipeline plot.laz --sensor tls       # every step for one sensor
+treeaibox models                               # the models, and which weights are downloaded
+treeaibox test                                 # run every model and step on the example clips
+treeaibox pipeline plot.laz --sensor tls       # every SAM 2.1-based step for one sensor
 treeaibox treefilter plot.laz --sensor tls     # one step
+treeaibox <step> --help                        # a step's options
 ```
 
 ## Install
@@ -26,7 +27,50 @@ In an environment made by the TreeAIBox installer it is already there:
 A CUDA GPU with about 3 GB of free memory is recommended. Without one, add
 `--cpu`; expect minutes instead of seconds.
 
+## Steps
+
+Each step reads a LAS/LAZ file and writes a copy with one more field, named as
+the plugin's scalar field. A step that works on the result of another reads it
+from the fields of its input, so it has to be given the output file of that
+step; if something is missing, the command says which step to run.
+
+| Step | Uses | Reads | Writes |
+|---|---|---|---|
+| `treefilter` | a model | | field `treefilter`: 2 = tree (vegetation), 1 = other |
+| `urbanfilter` | a model | | field `urbanfilter`: ground, vegetation, car, wiring, fence, pole, building |
+| `stemcls` | a model | `treefilter` (some models) | field `stemcls`: 2 = stem, 1 = other |
+| `branchcls` | a model | | field `branchcls`: 2 = wood (stem and branches), 1 = other |
+| `clean` | | `stemcls` | field `stemcls` without the stem points of small clusters |
+| `treeloc` | a model | `treefilter`, `stemcls` | text file, one `x y z` row per tree: the tree base, or the tree top for data without visible stems |
+| `stemcluster` | | `stemcls`, tree locations | field `stemoff`: tree id of each stem point |
+| `crownoff` | a model | `treefilter`, `stemcls`, tree locations or `stemoff` | field `itc`: tree id, 0 = none |
+| `crowncluster` | | `treefilter`, `stemoff` | field `itc`: tree id, 0 = none |
+| `treeoff` | a model | `treefilter`, tree locations | field `treeoff`: tree id, 0 = none |
+| `dtm` | | `treefilter` | new LAS/LAZ file of terrain points on a grid |
+| `treestat` | | `treeoff` or `itc`, `treefilter` | table (`itc_id x y z height crown_area`, one row per tree; z is the tree top) |
+| `qsm` | | `stemcls`, `branchcls` | fields `init_segs`, `segs`; the tree as a mesh (`.obj`) and as a branch hierarchy (`.xml`) |
+
+The tree locations are given with `--locations <file written by treeloc>`.
+
+`stemcluster` and `crowncluster` attach points to trees by shortest path, with
+no model: an alternative to `crownoff`, and what a SegFormer `crownoff` model
+needs before it (`stemoff`).
+
+The settings of a step are options with the window's defaults; for instance
+
+```
+treeaibox dtm plot_treefilter.laz --resolution 0.5
+treeaibox crowncluster plot_stemcluster.laz --resolution 0.15 --k 5 --strength 1.0 --max-gap 0.4
+treeaibox qsm tree_branchcls.laz --stem-k 20 --branch-k 4
+```
+
 ## Models
+
+`treeaibox models` lists the 35 models. A step that uses a model takes
+`--sensor`, which picks the SAM 2.1-based model of that sensor, or
+`--model <name>`, which picks any model of that step.
+
+### SAM 2.1-based models
 
 Thirteen models, one per step and sensor. All share one network design: the
 SAM 2.1 image encoder (Hiera base+) extended to 3-D, working on blocks of
@@ -63,10 +107,41 @@ and treeoff they were measured with reference stems and tree locations as
 input; with the stems and locations predicted by the earlier steps the result
 depends on those steps.
 
+The steps of a sensor, in the order `treeaibox pipeline` runs them:
+
+| Sensor | Steps |
+|---|---|
+| `als` | treefilter |
+| `tls` | treefilter, stemcls, treeloc, crownoff |
+| `uav_stem` | treefilter, stemcls, treeloc, crownoff |
+| `uav_nonstem` | treefilter, treeloc, treeoff |
+
+### SegFormer models
+
+The 22 earlier models (`segformer3D` or `esegformer3D` in the name; the table
+in the README gives their voxel sizes) run with `--model`:
+
+```
+treeaibox treefilter plot.laz --model treefiltering_tls_esegformer3D_128_8cm_GPU3GB
+treeaibox urbanfilter city.laz
+```
+
+They differ from the SAM 2.1-based ones in three places:
+
+- `crownoff` reads the clustered stems (`stemoff`), so `stemcluster` comes
+  before it and it takes no `--locations`.
+- `treeloc` for ALS data predicts a confidence and a crown radius per point
+  and picks the tree tops from those: `--confidence`, `--min-radius`,
+  `--max-gap`, `--nms`. For TLS and UAV data it uses the stem points below
+  `--cutoff` (a ratio of the height).
+- `treeloc` and `treeoff` for ALS data take `--voxel XY Z` to change the voxel
+  size, for instance `--voxel 0.8 2.0` for sparse airborne data.
+
 ### Weights
 
-Each model has a weight file `<model>.pth` (about 286 MB) on the
-[v1.0 release](https://github.com/NRCan/TreeAIBox/releases/tag/v1.0). The file
+Each model has a weight file `<model>.pth` on the
+[v1.0 release](https://github.com/NRCan/TreeAIBox/releases/tag/v1.0) (about
+286 MB for a SAM 2.1-based model, 8 to 21 MB for a SegFormer one). The file
 has the model's name everywhere: on the release, on disk, and in the code.
 
 The command downloads a model's weights the first time the model is used, into
@@ -76,7 +151,7 @@ present. To keep the weights somewhere else, pass `--models-dir <folder>` to a
 command, or set the environment variable `TREEAIBOX_MODELS` to the folder; the
 variable also applies to the plugin window.
 
-## Test every model
+## Test every model and step
 
 From the repository root:
 
@@ -84,33 +159,69 @@ From the repository root:
 treeaibox test
 ```
 
-This runs every model on the clips in `examples/data` and writes the results
-to `examples/output`. The first run downloads the 13 weight files (3.7 GB);
-after that it takes about a minute on a GPU. Expected output:
+This runs every model and every step on the clips in `examples/data` and
+writes the results to `examples/output`. The first run downloads the 35 weight
+files (4.1 GB); after that it takes about two minutes on a GPU. Expected output:
 
 ```
-file                   step              result
-als_plot.laz           treefilter  PASS  30,430 of 41,245 points in class 2
-tls_plot.laz           treefilter  PASS  534,246 of 1,086,161 points in class 2
-tls_plot.laz           stemcls     PASS  70,181 of 1,086,161 points in class 2
-tls_plot.laz           treeloc     PASS  6 tree locations
-tls_plot.laz           crownoff    PASS  6 trees from 6 locations, 0.1% of the points unassigned
-uav_nonstem_plot.laz   treefilter  PASS  95,974 of 187,633 points in class 2
-uav_nonstem_plot.laz   treeloc     PASS  56 tree locations
-uav_nonstem_plot.laz   treeoff     PASS  56 trees from 56 locations, 0.0% of the points unassigned
-uav_stem_plot.laz      treefilter  PASS  614,956 of 673,956 points in class 2
-uav_stem_plot.laz      stemcls     PASS  58,861 of 673,956 points in class 2
-uav_stem_plot.laz      treeloc     PASS  18 tree locations
-uav_stem_plot.laz      crownoff    PASS  18 trees from 18 locations, 0.0% of the points unassigned
-tls_tree.laz           stemcls     PASS  65,197 of 322,468 points in class 2
-tls_tree.laz           branchcls   PASS  96,050 of 322,468 points in class 2
+file                        model or step                                                   result
+als_plot.laz          PASS  treefiltering_als_sam2_3D_128_50cm_GPU3GB                       30,430 of 41,245 points in class 2
+als_plot.laz          PASS  treefiltering_als_esegformer3D_128_50cm_GPU3GB                  30,855 of 41,245 points in class 2
+als_plot.laz          PASS  treefiltering_als_esegformer3D_128_80cm_GPU3GB                  30,504 of 41,245 points in class 2
+als_plot.laz          PASS  dtm                                                             14,388 terrain points
+als_plot.laz          PASS  urbanfiltering_als_esegformer3D_112_30cm_GPU3GB                 7 classes
+tls_plot.laz          PASS  treefiltering_tls_sam2_3D_128_8cm_GPU1GB                        534,246 of 1,086,161 points in class 2
+tls_plot.laz          PASS  treefiltering_tls_esegformer3D_128_8cm_GPU3GB                   536,280 of 1,086,161 points in class 2
+tls_plot.laz          PASS  dtm                                                             99 terrain points
+tls_plot.laz          PASS  treeisonet_tls_boreal_stemcls_sam2_3D_128_4cm_GPU3GB            70,181 of 1,086,161 points in class 2
+tls_plot.laz          PASS  treeisonet_tls_boreal_stemcls_esegformer3D_128_4cm_GPU3GB       67,451 of 1,086,161 points in class 2
+tls_plot.laz          PASS  treeisonet_tls_boreal_stemcls_esegformer3D_128_10cm_GPU3GB      76,416 of 1,086,161 points in class 2
+tls_plot.laz          PASS  clean                                                           69,969 of 1,086,161 points in class 2
+tls_plot.laz          PASS  treeisonet_tls_boreal_treeloc_sam2_3D_128_10cm_GPU3GB           6 tree locations
+tls_plot.laz          PASS  treeisonet_tls_boreal_treeloc_esegformer3D_128_10cm_GPU3GB      6 tree locations
+tls_plot.laz          PASS  stemcluster                                                     6 trees from 6 locations, 0.0% of the points unassigned
+tls_plot.laz          PASS  treeisonet_tls_boreal_crownoff_sam2_3D_128_15cm_GPU3GB          6 trees from 6 locations, 0.1% of the points unassigned
+tls_plot.laz          PASS  treeisonet_tls_boreal_crownoff_esegformer3D_128_15cm_GPU4GB     6 trees from 6 locations, 0.0% of the points unassigned
+tls_plot.laz          PASS  crowncluster                                                    6 trees from 6 locations, 3.8% of the points unassigned
+tls_plot.laz          PASS  treestat                                                        wrote tls_plot_treestat.csv
+uav_stem_plot.laz     PASS  treefiltering_uav_sam2_3D_128_15cm_GPU3GB                       614,956 of 673,956 points in class 2
+uav_stem_plot.laz     PASS  treefiltering_uav_esegformer3D_128_12cm_GPU3GB                  614,786 of 673,956 points in class 2
+uav_stem_plot.laz     PASS  treeisonet_uav_mixedwood_stemcls_sam2_3D_128_8cm_GPU3GB         58,861 of 673,956 points in class 2
+uav_stem_plot.laz     PASS  treeisonet_uav_mixedwood_stemcls_esegformer3D_128_8cm_GPU3GB    68,767 of 673,956 points in class 2
+uav_stem_plot.laz     PASS  treeisonet_uav_mixedwood_treeloc_sam2_3D_128_10cm_GPU3GB        18 tree locations
+uav_stem_plot.laz     PASS  treeisonet_uav_mixedwood_treeloc_esegformer3D_128_10cm_GPU3GB   19 tree locations
+uav_stem_plot.laz     PASS  stemcluster                                                     18 trees from 18 locations, 0.6% of the points unassigned
+uav_stem_plot.laz     PASS  treeisonet_uav_mixedwood_crownoff_sam2_3D_128_15cm_GPU3GB       18 trees from 18 locations, 0.0% of the points unassigned
+uav_stem_plot.laz     PASS  treeisonet_uav_mixedwood_crownoff_esegformer3D_128_15cm_GPU4GB  18 trees from 18 locations, 0.0% of the points unassigned
+uav_stem_plot.laz     PASS  treestat                                                        wrote uav_stem_plot_treestat.csv
+uav_nonstem_plot.laz  PASS  treefiltering_als_sam2_3D_128_15cm_GPU3GB                       95,974 of 187,633 points in class 2
+uav_nonstem_plot.laz  PASS  treefiltering_als_esegformer3D_128_15cm_GPU3GB                  93,914 of 187,633 points in class 2
+uav_nonstem_plot.laz  PASS  treeisonet_als_reclamation_treeloc_sam2_3D_128_10cm_GPU3GB      56 tree locations
+uav_nonstem_plot.laz  PASS  treeisonet_als_reclamation_treeloc_esegformer3D_128_10cm_GPU4GB 58 tree locations
+uav_nonstem_plot.laz  PASS  treeisonet_als_reclamation_treeoff_sam2_3D_128_10cm_GPU3GB      56 trees from 56 locations, 0.0% of the points unassigned
+uav_nonstem_plot.laz  PASS  treeisonet_als_reclamation_treeoff_esegformer3D_128_10cm_GPU4GB 56 trees from 56 locations, 0.0% of the points unassigned
+uav_nonstem_plot.laz  PASS  treestat                                                        wrote uav_nonstem_plot_treestat.csv
+tls_tree.laz          PASS  woodcls_stem_tls_esegformer3D_128_10cm_GPU3GB                   75,550 of 322,468 points in class 2
+tls_tree.laz          PASS  woodcls_stem_tls_esegformer3D_128_4cm_GPU3GB                    67,740 of 322,468 points in class 2
+tls_tree.laz          PASS  woodcls_stem_tls_segformer3D_112_4cm_GPU12GB                    59,452 of 322,468 points in class 2
+tls_tree.laz          PASS  woodcls_stem_tls_segformer3D_112_20cm_GPU8GB                    65,252 of 322,468 points in class 2
+tls_tree.laz          PASS  treeisonet_tls_boreal_stemcls_sam2_3D_128_4cm_GPU3GB            65,197 of 322,468 points in class 2
+tls_tree.laz          PASS  woodcls_branch_tls_sam2_3D_128_2.5cm_GPU3GB                     96,050 of 322,468 points in class 2
+tls_tree.laz          PASS  woodcls_branch_tls_esegformer3D_128_2.5cm_GPU3GB                101,461 of 322,468 points in class 2
+tls_tree.laz          PASS  woodcls_branch_tls_segformer3D_112_4cm_GPU2GBDistilled          96,957 of 322,468 points in class 2
+tls_tree.laz          PASS  woodcls_branch_tls_segformer3D_112_4cm_GPU6GB                   98,015 of 322,468 points in class 2
+tls_tree.laz          PASS  qsm                                                             110 segments; wrote tls_tree_qsm.obj, tls_tree_qsm.xml
 
-14 of 14 steps passed; outputs are in examples\output
+46 of 46 runs passed; outputs are in examples\output
 ```
 
-A step passes when it ran and produced something usable: both classes for a
-classification, at least one tree for the tree steps. The counts above are
-from an NVIDIA RTX 3090; small differences on other hardware are normal.
+A run passes when it produced something usable: both classes for a
+classification, at least one tree for the tree steps, a file for the others.
+On each clip the steps follow one another as in the plugin; where several
+models do the same step, all are run and the next step goes on from the first
+one's output. The counts above are from an NVIDIA RTX 3090; small differences
+on other hardware are normal. The clips hold no urban scene: the urban filter
+is only shown to run.
 
 Open the files of `examples/output` in CloudCompare and colour them by the new
 field to look at the result.
@@ -122,6 +233,10 @@ TLS plot, tree filter and stem classification (red = tree / stem):
 TLS plot, individual trees (circles = tree locations):
 
 ![TLS plot: crownoff](img/cli_tls_plot_trees.jpg)
+
+TLS plot, terrain points, stems and crowns clustered by shortest path:
+
+![TLS plot: dtm, stemcluster, crowncluster](img/cli_tls_plot_clusters.jpg)
 
 UAV plot with visible stems, individual trees:
 
@@ -135,35 +250,13 @@ Single TLS tree, stem and branch classification:
 
 ![Single tree: stemcls and branchcls](img/cli_tls_tree.jpg)
 
-## Steps
+Single TLS tree, QSM: initial segments, stem and branches, and the mesh:
 
-Each step reads a LAS/LAZ file and writes a copy with one more field. The
-field names are the scalar-field names of the CloudCompare plugin.
+![Single tree: qsm](img/cli_tls_tree_qsm.jpg)
 
-| Step | Writes | Meaning |
-|---|---|---|
-| `treefilter` | field `treefilter` | 2 = tree (vegetation), 1 = other |
-| `stemcls` | field `stemcls` | 2 = stem, 1 = other |
-| `branchcls` | field `branchcls` | 2 = wood (stem and branches), 1 = other |
-| `treeloc` | text file, one `x y z` row per tree | tree base (`tls`, `uav_stem`) or tree top (`uav_nonstem`) |
-| `crownoff` | field `itc` | tree id, 0 = not a tree point or not assigned |
-| `treeoff` | field `treeoff` | tree id, 0 = not a tree point or not assigned |
+## Examples
 
-The steps of a sensor, in order:
-
-| Sensor | Steps |
-|---|---|
-| `als` | treefilter |
-| `tls` | treefilter, stemcls, treeloc, crownoff |
-| `uav_stem` | treefilter, stemcls, treeloc, crownoff |
-| `uav_nonstem` | treefilter, treeloc, treeoff |
-
-A model that works on tree points or stem points picks them with the
-`treefilter` or `stemcls` field of its input (value 2). So each step has to be
-given the output of the step before it; if a needed field is missing, the
-command says which step to run.
-
-### All steps at once
+### A sensor's SAM 2.1-based steps at once
 
 ```
 treeaibox pipeline examples/data/tls_plot.laz --sensor tls -o results
@@ -180,18 +273,27 @@ treeaibox treefilter plot.laz --sensor tls                       # -> plot_treef
 treeaibox stemcls plot_treefilter.laz --sensor tls -o plot_stemcls.laz
 treeaibox treeloc plot_stemcls.laz --sensor tls -o plot_treeloc.txt
 treeaibox crownoff plot_stemcls.laz --sensor tls --locations plot_treeloc.txt -o plot_trees.laz
+treeaibox treestat plot_trees.laz                                # -> plot_trees_treestat.csv
+treeaibox dtm plot_trees.laz                                     # -> plot_trees_dtm.laz
 ```
 
-For a single tree scanned with TLS:
+### Trees by shortest path instead of a model
 
 ```
-treeaibox branchcls examples/data/tls_tree.laz
-treeaibox stemcls examples/data/tls_tree.laz --sensor tls
+treeaibox stemcluster plot_stemcls.laz --locations plot_treeloc.txt -o plot_stems.laz
+treeaibox crowncluster plot_stems.laz -o plot_trees.laz
 ```
 
-Options common to every step: `-o` output file, `--model` to name a model
-instead of taking the sensor's default, `--models-dir`, `--cpu`.
-`treeaibox <step> --help` lists them.
+### One tree scanned with TLS, down to its branches
+
+```
+treeaibox stemcls examples/data/tls_tree.laz --sensor tls -o tree_stemcls.laz
+treeaibox branchcls tree_stemcls.laz -o tree_wood.laz
+treeaibox qsm tree_wood.laz -o tree_qsm.laz                      # also tree_qsm.obj and tree_qsm.xml
+```
+
+Options common to every step: `-o` output file, and for the steps with a model
+`--sensor`, `--model`, `--models-dir`, `--cpu`.
 
 ## Example clips
 
@@ -206,31 +308,25 @@ instead of taking the sensor's default, `--models-dir`, `--cpu`.
 | `uav_stem_plot.laz` | drone, 12 m x 12 m of mixedwood with visible stems | 673,956 | 2.1 MB |
 | `uav_nonstem_plot.laz` | drone, 15 m x 15 m of a reclamation site | 187,633 | 1.0 MB |
 
-## The same models in CloudCompare
+## The same steps in CloudCompare
 
-The plugin window lists these models first in each model dropdown, ahead of
-the earlier SegFormer models, and runs them through the same code as the
-command. Select the cloud, choose the model, press **Download** once, then
-**Apply**:
+The plugin window runs these steps through the same code. Each model dropdown
+lists the SAM 2.1-based models first, then the SegFormer ones. Select the
+cloud, choose the model, press **Download** once, then **Apply**:
 
-| Sensor in the window | Steps |
+| Sensor in the window | Steps with the SAM 2.1-based models |
 |---|---|
 | TLS, UAV (stem explicit) | TreeFiltering tab, then TreeisoNet: 1. StemCls, 2. TreeLoc, 4. CrownOff3D |
 | ALS (stem invisible) | TreeFiltering tab, then TreeisoNet: 2. TreeLoc, 3. TreeOff |
 | one TLS tree | WoodCls tab, Branch |
 
-The results are the scalar fields of the table above; the tree locations are
-a child cloud named `<cloud>_loc`. A step that needs the result of an earlier
-one says which is missing.
+The results are the scalar fields of the table at the top; the tree locations
+are a child cloud named `<cloud>_loc`, the terrain a child cloud named
+`<cloud>_dtm`.
 
 CloudCompare holds coordinates as 32-bit numbers, the command reads them as
 64-bit. A point lying exactly on a voxel boundary can therefore fall on the
 other side, so the window and the command differ in a small share of the
-points. On the example clips: 0.01 % to 0.6 % of the class labels, up to
-1.4 % of the tree ids, and one of the 56 tree locations of `uav_nonstem_plot`.
-
-## What is not in the command yet
-
-- The other steps of the plugin: DTM, stem and crown clustering by shortest
-  path, tree statistics, QSM, and the urban filter.
-- The earlier SegFormer models; they run from the plugin window only.
+points. On the example clips, with the SAM 2.1-based models: 0.01 % to 0.6 %
+of the class labels, up to 1.4 % of the tree ids, and one of the 56 tree
+locations of `uav_nonstem_plot`.

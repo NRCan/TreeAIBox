@@ -1,6 +1,6 @@
 import sys
 import os
-import json
+from functools import partial
 from pathlib import Path
 import numpy as np
 import torch
@@ -10,7 +10,7 @@ from PySide6.QtCore import QUrl, QObject, Slot, Signal, QByteArray, QThread, QEv
 from PySide6.QtGui import QDesktopServices, QClipboard
 from PySide6.QtWidgets import QMessageBox
 
-from . import sam3d, storage
+from . import sam3d, steps, storage
 
 # Uses PySide6 (not PyQt6) because its bundled Qt tracks the exact version
 # CloudCompare ships. The UI is built from native QtWidgets (no QtWebEngine):
@@ -67,24 +67,15 @@ class WebInterface(QObject):
     # Signals for communication with JS
     progressUpdated = Signal(int)
     showNotification = Signal(str, str)
-    updateModelList = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         # Initialize paths
         self.model_local_path = self.get_model_storage_dir()
         self.log_local_path = self.get_log_storage_dir()
-        self.current_directory = os.path.dirname(os.path.realpath(__file__))
-
-        # Model names: the SAM 2-based models, then the SegFormer ones
-        with open(os.path.join(self.current_directory, "model_zoo.json"), 'r') as f:
-            self.model_names = list(sam3d.SETTINGS) + json.load(f)
 
         # Check CUDA availability
         self.is_cuda_available = torch.cuda.is_available()
-
-        # Variable to store the selected model
-        self.selected_model = ""
 
         # Workers that are running right now
         self.workers = []
@@ -137,11 +128,6 @@ class WebInterface(QObject):
             return False
         return True
 
-    def checkModelExists(self, model_name):
-        """Check if the model file exists locally"""
-        file_path = os.path.join(self.model_local_path, f"{model_name}.pth")
-        return os.path.exists(file_path)
-
     def checkPointCloudType(self,name):
         """True, with a notice, when the selected entity is not a point cloud"""
         if name!= 'ccPointCloud':
@@ -180,8 +166,6 @@ class WebInterface(QObject):
         """Handle the results from the worker thread for model download"""
         if success and result:
             self.showNotification.emit(f"Model {model_name} downloaded successfully.", "success")
-            # Update the model list to reflect the newly downloaded model
-            self.updateModelList.emit(self.getModelList())
         else:
             self.showNotification.emit(f"Failed to download model: {model_name}", "error")
 
@@ -192,25 +176,6 @@ class WebInterface(QObject):
             QDesktopServices.openUrl(QUrl.fromLocalFile(self.model_local_path))
         elif dir_type == "log":
             QDesktopServices.openUrl(QUrl.fromLocalFile(self.log_local_path))
-
-    @Slot(result=str)
-    def getModelList(self):
-        """Return the list of available models as JSON string"""
-        print("Getting model list from Python backend")
-
-        # Dictionary to track which models are downloaded
-        model_status = {}
-        for model in self.model_names:
-            model_status[model] = self.checkModelExists(model)
-            # print(f"Model: {model}, Downloaded: {model_status[model]}")
-
-        result = json.dumps({"models": self.model_names, "status": model_status})
-        print(f"Returning model list: {result}")
-        return result
-
-
-
-
 
     def confirmCloudSize(self, pcd, block_extent):
         """Ask before a run over more than 600 blocks; False if the user declines."""
@@ -236,14 +201,15 @@ class WebInterface(QObject):
         CC.redrawAll()
         CC.updateUI()
 
-    def showLocations(self, pc, locations):
-        """Add tree locations to the cloud as its child cloud `<cloud>_loc`."""
-        loc_pcd = pycc.ccPointCloud(f"{pc.getName()}_loc")
-        for location in locations:
-            loc_pcd.addPoint(cccorelib.CCVector3(location[0], location[1], location[2]))
-        loc_pcd.setPointSize(16)
-        pc.addChild(loc_pcd)
-        CC.addToDB(loc_pcd)
+    def addChildCloud(self, pc, suffix, points, point_size=None):
+        """Add points to the cloud as its child cloud `<cloud><suffix>`."""
+        child = pycc.ccPointCloud(f"{pc.getName()}{suffix}")
+        for point in points:
+            child.addPoint(cccorelib.CCVector3(point[0], point[1], point[2]))
+        if point_size:
+            child.setPointSize(point_size)
+        pc.addChild(child)
+        CC.addToDB(child)
         CC.redrawAll()
         CC.updateUI()
 
@@ -254,1161 +220,160 @@ class WebInterface(QObject):
         found = [c for c in children if type(c).__name__ == 'ccPointCloud' and "_loc" in c.getName()]
         return np.array(found[-1].points()) if found else None
 
-    @Slot(str, bool, result=bool)
-    def applySam3d(self, model_name, use_gpu):
-        """Run a SAM 2-based model on the selected point cloud(s).
+    def showBranches(self, pc, branches, obj_path):
+        """Add the centre lines of the stem and branches as polylines, and load the tree's mesh."""
+        wrapper = pycc.ccHObject(f"{pc.getName()}_branch_medial")
+        for i, branch in enumerate(branches):
+            medial = pycc.ccPointCloud(f"{pc.getName()}_branch_medial")
+            for node in branch:
+                medial.addPoint(cccorelib.CCVector3(node[0], node[1], node[2]))
+            polyline = pycc.ccPolyline(medial)
+            polyline.setClosed(False)
+            polyline.addPointIndex(0, medial.size())
+            polyline.setName("Stem" if i == 0 else f"Branch_{i}")
+            wrapper.addChild(polyline)
+            CC.addToDB(polyline)        # hands the polyline over to CloudCompare; without it CloudCompare crashes
+        CC.addToDB(wrapper)
 
-        Which step the model is, which points it works on and where its result
-        goes all come from the model's settings, so one routine serves every step.
+        params = pycc.FileIOFilter.LoadParameters()
+        params.parentWidget = CC.getMainWindow()
+        CC.loadFile(obj_path, params)
+
+    def runStep(self, title, prepare):
+        """Run a step of `steps` on each selected cloud and put what it returns into CloudCompare.
+
+        prepare(pc) is called here, on the main thread, and returns the step as a
+        function of (cloud, progress), which then runs in a worker; a false value
+        cancels. Everything the step reads from CloudCompare is collected before
+        the worker starts.
         """
         if not self.checkSelection():
-            return False
-
-        settings = sam3d.SETTINGS[model_name]
-        task = settings["task"]
-        if not self.checkModelExistence(os.path.join(self.model_local_path, f"{model_name}.pth"), model_name):
             return False
 
         try:
             for pc in CC.getSelectedEntities():
                 if self.checkPointCloudType(type(pc).__name__):
                     return False
-
-                pcd = pc.points()
-                block_extent = np.array(settings["voxel_resolution_in_meter"]) * np.array(settings["voxel_number_in_block"])
-                if not self.confirmCloudSize(pcd, block_extent):
+                step = prepare(pc)
+                if not step:
                     return False
 
-                # Everything the task reads from CloudCompare is collected here, on the main thread
                 fields = {}
-                for name in sam3d.NEEDS.values():
+                for name in steps.INPUT_FIELDS:
                     index = pc.getScalarFieldIndexByName(name)
                     if index >= 0:
                         fields[name] = np.array(pc.getScalarField(index).asArray())
-                locations = self.treeLocations(pc) if settings["network"] == "embed" else None
+                cloud = steps.Cloud(pc.points(), fields.get, self.treeLocations(pc))
 
                 self.progressUpdated.emit(5)
-                worker = Worker(sam3d.apply, model_name, self.model_local_path,
-                                torch.device("cuda" if use_gpu else "cpu"), pcd, fields.get, locations,
-                                self.progressUpdated.emit)
-                worker.done.connect(lambda success, result, pc=pc: self._handle_sam3d_result(success, result, pc, task))
-                worker.errorOccurred.connect(lambda error: self.showNotification.emit(f"Error in {task} processing: {error}", "error"))
+                worker = Worker(step, cloud, progress=self.progressUpdated.emit)
+                worker.done.connect(lambda success, result, pc=pc: self._handle_step_result(success, result, pc, title))
+                worker.errorOccurred.connect(lambda error: self.showNotification.emit(f"Error in {title} processing: {error}", "error"))
                 self.run_worker(worker)
             return True
 
         except Exception as e:
-            self.showNotification.emit(f"Error in {task} processing: {str(e)}", "error")
+            self.showNotification.emit(f"Error in {title} processing: {str(e)}", "error")
             self.progressUpdated.emit(0)
             return False
 
-    def _handle_sam3d_result(self, success, result, pc, task):
-        """Store a SAM 2-based model's result the way the SegFormer steps store theirs"""
+    def _handle_step_result(self, success, result, pc, title):
+        """Put what a step returned into CloudCompare: scalar fields, child clouds, polylines"""
         if not success or result is None:
             self.progressUpdated.emit(0)
             return
 
         try:
-            self.progressUpdated.emit(100)
-            if task == "treeloc":
-                self.showLocations(pc, result)
-                self.showNotification.emit(f"TreeLoc processing completed for {pc.getName()}: {len(result)} tree locations", "success")
-            else:
-                self.showField(pc, sam3d.FIELD[task], result)
-                self.showNotification.emit(f"{task} processing completed for {pc.getName()}", "success")
-        except Exception as e:
-            self.showNotification.emit(f"Error updating results: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-
-    @Slot(bool, str, bool,str, result=bool)
-    def compFilter(self, use_gpu, component_type, if_bottom_only=False,subfolder="filter"):
-        """Apply component filtering to the selected point cloud using 3D deep learning"""
-        print(f"Apply component filtering called with use_gpu={use_gpu}, component_type={component_type}")
-        print(f"Currently selected model: {self.selected_model}")
-
-        if not self.checkSelection():
-            return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-
-            model_name = self.selected_model
-            print(f"Using model: {model_name}")
-
-            # Configure paths
-            config_file = os.path.join(self.current_directory, subfolder, f'{model_name}.json')
-            model_path = os.path.join(self.model_local_path, f"{model_name}.pth")
-
-            # Check if model exists
-            if not self.checkModelExistence(model_path,model_name):
-                return False
-
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                # Get point cloud data
-                pcd = pc.points()
-                # pcd=pcd0[:,:3]-np.min(pcd0[:,:3],0)
-
-                with open(config_file) as f:
-                    model_config = json.load(f)["model"]
-                block_extent = np.array(model_config["voxel_resolution_in_meter"]) * np.array(model_config["voxel_number_in_block"])
-                if not self.confirmCloudSize(pcd, block_extent):
-                    return False
-
-                # Get selected model
-                if not self.selected_model:
-                    self.showNotification.emit("No model selected", "error")
-                    return False
-
-                # Import DL filter module
-                from .filter.componentFilter import filterPoints
-
-                # Set progress to 0%
-                self.progressUpdated.emit(5)
-
-                # Create and set up the worker
-                worker = Worker(
-                    filterPoints,
-                    config_file,
-                    pcd,
-                    model_path,
-                    if_bottom_only=if_bottom_only,
-                    use_efficient="esegformer" in model_name,
-                    use_cuda=use_gpu,
-                    progress_callback=self.progressUpdated.emit
-                )
-                worker.done.connect(
-                    lambda success, labels: self._handle_compFilter_result(success, labels, pc, component_type))
-                worker.errorOccurred.connect(
-                    lambda error: self.showNotification.emit(f"Error in {component_type} processing: {error}", "error"))
-
-                self.run_worker(worker)
-
-                return True
-
-        except Exception as e:
-            self.showNotification.emit(f"Error in {component_type} processing: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-    def _handle_compFilter_result(self, success, labels, pc, component_type):
-        """Handle the results from the worker thread for compFilter"""
-        if not success or labels is None:
-            return
-
-        self.progressUpdated.emit(100)
-        try:
-            self.showField(pc, component_type, labels)
-
-            self.showNotification.emit(f"TreeFilter processing completed for {pc.getName()}", "success")
-
-        except Exception as e:
-            self.showNotification.emit(f"Error updating results: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-
-    @Slot(float, int, result=bool)
-    def applyNoiseClean(self,max_gap=3.0,min_pts=100):
-        if not self.checkSelection():
-            return False
-
-        pcs = CC.getSelectedEntities()
-
-        try:
-            for pc in pcs:
-                # pc = CC.getSelectedEntities()[0]
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                pcd0 = pc.points()
-                pcd=pcd0[:,:3]-np.min(pcd0[:,:3],0)
-
-                # self.show_info_messagebox(str(self.model_choice_key_words), "warning")
-                from .treeisonet.cleanSmallerClusters import applySmallClusterClean
-
-                self.progressUpdated.emit(10)
-
-                stemcls_field = pc.getScalarFieldIndexByName("stemcls")
-                if stemcls_field >= 0:  # ccPointCloud(point cloud),ccHObject(grouped)
-                    stemcls = pc.getScalarField(stemcls_field).asArray()
-                    stemind = np.array(stemcls).astype(np.int32) >1
-                    pcd_stem = pcd[stemind]
-                    conn_labels = applySmallClusterClean(pcd_stem, max_gap, min_pts)
-                    removal_ind = conn_labels == 0
-                    conn_labels[removal_ind] = 1.0
-                    conn_labels[~removal_ind] = 2.0
-                    conn_cls = np.ones(len(stemcls))
-                    conn_cls[stemind] = conn_labels
-
-                    stemcls[:] = conn_cls
-                    pc.getScalarField(stemcls_field).computeMinAndMax()  # must call this before the scalar field is updated in CC
-                    pc.setCurrentDisplayedScalarField(stemcls_field)
-                    pc.showSF(True)
-
-                else:
-                    conn_labels = applySmallClusterClean(pcd, max_gap, min_pts)
-                    connected_component_field = pc.getScalarFieldIndexByName("connected_component")
-                    if connected_component_field < 0:
-                        connected_component_field = pc.addScalarField("connected_component")
-                    sfArray = pc.getScalarField(connected_component_field).asArray()
-                    sfArray[:] = conn_labels
-                    pc.getScalarField(connected_component_field).computeMinAndMax()  # must call this before the scalar field is updated in CC
-                    pc.setCurrentDisplayedScalarField(connected_component_field)
-                    pc.showSF(True)
-
-                CC.redrawAll()
-                CC.updateUI()
+            for name, values in result.get("fields", {}).items():
+                self.showField(pc, name, values)
+            if "locations" in result:
+                self.addChildCloud(pc, "_loc", result["locations"], point_size=16)
+            if "dtm" in result:
+                self.addChildCloud(pc, "_dtm", result["dtm"])
+            if "branches" in result:
+                self.showBranches(pc, result["branches"], result["files"][0])
 
             self.progressUpdated.emit(100)
-            return True
+            notice = f"{title} processing completed for {pc.getName()}"
+            if "locations" in result:
+                notice += f": {len(result['locations'])} tree locations"
+            if "files" in result:
+                notice += ". Please open the output folder."
+            self.showNotification.emit(notice, "success")
+
         except Exception as e:
             self.showNotification.emit(f"Error updating results: {str(e)}", "error")
             self.progressUpdated.emit(0)
 
-    @Slot(bool, float, float, float, result=bool)
-    def createDTM(self, tileEnable, tileSize, bufferSize,resolution):
-        """Apply component filtering to the selected point cloud using 3D deep learning"""
-        print(f"Creating DTM")
-        if not self.checkSelection():
+    @Slot(str, bool, result=bool)
+    def applyModel(self, model_name, use_gpu, **settings):
+        """Run a model on the selected point cloud(s). `settings` are the ones the
+        SegFormer TreeLoc and TreeOff models read (see steps.run_model)."""
+        if not model_name:
+            self.showNotification.emit("No model selected", "error")
             return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                treefilter_field = pc.getScalarFieldIndexByName("treefilter")
-                if treefilter_field < 0:  # ccPointCloud(point cloud),ccHObject(grouped)
-                    self.showNotification.emit("Please extract DTM points by clicking Apply first", "warning")
-                    return False
-
-                self.progressUpdated.emit(5)
-
-                treefilter = np.array(pc.getScalarField(treefilter_field).asArray()).astype(np.int32)
-
-                # self.show_info_messagebox("Selected", "warning")
-                pcd = pc.points()
-                pcd_new = np.concatenate([pcd[:,:3], treefilter[:, np.newaxis]], axis=1)
-                from .filter.createDTM import createDtm
-                if tileEnable:
-                    tile_size = np.array([tileSize, tileSize])
-                    buffer_size = np.array([bufferSize, bufferSize])
-                else:
-                    tile_size = None
-                    buffer_size = None
-
-                dtm = createDtm(pcd_new, resolution=np.array([resolution, resolution]), tile_size=tile_size, buffer_size=buffer_size)
-                dtm_pcd = pycc.ccPointCloud(f"{pc.getName()}_dtm")
-                for dtm_pt in dtm:
-                    dtm_pcd.addPoint(cccorelib.CCVector3(dtm_pt[0], dtm_pt[1], dtm_pt[2]))
-
-                self.progressUpdated.emit(100)
-
-                pc.addChild(dtm_pcd)
-                CC.addToDB(dtm_pcd)
-                CC.redrawAll()
-                CC.updateUI()
-            return True
-        except Exception as e:
-            self.showNotification.emit(f"Error in DTM creation: {str(e)}", "error")
-            self.progressUpdated.emit(0)
+        if not self.checkModelExistence(os.path.join(self.model_local_path, f"{model_name}.pth"), model_name):
             return False
+        task = steps.describe(model_name)[0]
 
-    @Slot(bool, bool, float,float, float, float, float, float, float, result=bool)
-    def treeLoc(self, use_gpu, if_stem, cutoff_thresh, conf_thresh, min_rad, max_gap, nms_thresh,custom_voxel_res_xy,custom_voxel_res_z):
-        """Apply component filtering to the selected point cloud using 3D deep learning"""
-        print(f"Apply TreeLoc extraction with use_gpu={use_gpu}")
-        print(f"Currently selected model: {self.selected_model}")
-
-        if not self.checkSelection():
-            return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                # Get point cloud data
-                pcd = pc.points()
-
-                if len(pcd)<10000:
-                    response = QMessageBox.question(None, "Confirmation Required", f"The point cloud has only {len(pcd)}. Make sure you select the correct point cloud(s). Do you want to continue?",
-                                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-                    if response != QMessageBox.StandardButton.Yes:
-                        self.showNotification.emit("Operation cancelled by user", "info")
-                        return False
-
-                # Get selected model
-                if not self.selected_model:
-                    self.showNotification.emit("No model selected", "error")
-                    return False
-
-                model_name = self.selected_model
-                print(f"Using model: {model_name}")
-
-                # Configure paths
-                config_file = os.path.join(self.current_directory, 'treeisonet', f'{model_name}.json')
-                model_path = os.path.join(self.model_local_path, f"{model_name}.pth")
-
-                # Check if model exists
-                if not self.checkModelExistence(model_path, model_name):
-                    return False
-
-                # Import DL filter module
-                from .treeisonet.treeLoc import treeLoc
-
-                self.progressUpdated.emit(5)
-
-                # Check for tree filter field
-                treefilter_field = pc.getScalarFieldIndexByName("treefilter")
-                if treefilter_field >= 0:
-                    treefilter = np.array(pc.getScalarField(treefilter_field).asArray()).astype(np.int32)
-                    treefilter_ind = treefilter > 1.0
-                    pcd_abg = pcd[treefilter_ind]
-                else:
-                    pcd_abg = pcd
-                    treefilter_ind = None
-
-                if if_stem:
-                    stemcls_field = pc.getScalarFieldIndexByName("stemcls")
-                    if stemcls_field < 0:  # ccPointCloud(point cloud),ccHObject(grouped)
-                        self.showNotification.emit("Please extract stems points by running stemcls first", "warning")
-                        self.progressUpdated.emit(0)
-                        return False
-                    stemcls = np.array(pc.getScalarField(stemcls_field).asArray()).astype(np.int32)
-                    if treefilter_field >= 0:
-                        stemcls=stemcls[treefilter_ind]
-                    pcd_abg=pcd_abg[stemcls>1]
-
-                # Create and configure the worker
-                worker = Worker(treeLoc,
-                                config_file,
-                                pcd_abg,
-                                model_path,
-                                use_cuda=use_gpu,
-                                if_stem=if_stem,
-                                cutoff_thresh=cutoff_thresh,
-                                custom_resolution=np.array([custom_voxel_res_xy,custom_voxel_res_xy,custom_voxel_res_z]),
-                                progress_callback=self.progressUpdated.emit
-                                )
-                worker.done.connect(lambda success, preds:
-                                        self._handle_treeLoc_result(success, preds, pc,if_stem,treefilter_ind,conf_thresh,max_gap,min_rad,nms_thresh))
-                worker.errorOccurred.connect(lambda error:
-                                             self.showNotification.emit(f"Error in TreeLoc processing: {error}","error"))
-
-                self.run_worker(worker)
-
-                return True
-
-        except Exception as e:
-            self.showNotification.emit(f"Error in TreeLoc processing: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-    def _handle_treeLoc_result(self, success, preds, pc,if_stem,treefilter_ind,conf_thresh,max_gap,min_rad,nms_thresh):
-        """Handle the results from the worker thread for treeLoc"""
-        if not success or preds is None:
-            return
-
-        try:
-            # Run the main tree location algorithm
+        def prepare(pc):
             pcd = pc.points()
-            n_pts = len(pcd)
-            # Process the results
-            if if_stem:
-                pred_treeloc_tops=preds
-            else:
-                pred_treeloc_conf_rads = np.zeros([n_pts, preds.shape[1]], dtype=np.float32)
-                if treefilter_ind is not None:
-                    pred_treeloc_conf_rads[treefilter_ind, :] = preds
-                else:
-                    pred_treeloc_conf_rads = preds
+            if task == "treeloc" and len(pcd) < 10000:
+                response = QMessageBox.question(None, "Confirmation Required", f"The point cloud has only {len(pcd)}. Make sure you select the correct point cloud(s). Do you want to continue?",
+                                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+                if response != QMessageBox.StandardButton.Yes:
+                    self.showNotification.emit("Operation cancelled by user", "info")
+                    return None
+            if not self.confirmCloudSize(pcd, steps.block_extent(model_name)):
+                return None
+            return partial(steps.run_model, name=model_name, weights_dir=self.model_local_path,
+                           device=torch.device("cuda" if use_gpu else "cpu"), **settings)
 
-                # Post-processing to extract tree locations
-                self.progressUpdated.emit(80)
-                QApplication.instance().processEvents()
-
-                from .treeisonet.treeLoc import postPeakExtraction
-                pred_treeloc_tops = postPeakExtraction(
-                    pred_treeloc_conf_rads[pred_treeloc_conf_rads[:, -2] > conf_thresh],
-                    K=5,
-                    max_gap=max_gap,
-                    min_rad=min_rad,
-                    nms_thresh=nms_thresh
-                )
-                # pred_treeloc_conf_rads, pred_treeloc_tops = results
-
-                self.showField(pc, "treeloc_radius", pred_treeloc_conf_rads[:, -1])
-                self.showField(pc, "treeloc_conf", pred_treeloc_conf_rads[:, -2])
-
-            # Set progress to 100%
-            self.progressUpdated.emit(100)
-            self.showNotification.emit(f"Number of tree locations extracted: {str(len(pred_treeloc_tops))}", "error")
-            self.showLocations(pc, pred_treeloc_tops)
-
-            self.showNotification.emit(f"TreeLoc processing completed for {pc.getName()}", "success")
-
-        except Exception as e:
-            self.showNotification.emit(f"Error updating results: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-
-
+        return self.runStep(task, prepare)
 
     @Slot(float, float, float, float, result=bool)
     def postRefineTreeLoc(self, conf_thresh, min_rad, max_gap, nms_thresh):
-        print(f"Re-run TreeLoc extractions")
-
-        if not self.checkSelection():
-            return False
-
-        try:
-            pcs = CC.getSelectedEntities()
-
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                # Get point cloud data
-                pcd = pc.points()
-
-                conf_field = pc.getScalarFieldIndexByName(f"treeloc_conf")
-                if conf_field < 0:
-                    self.showNotification.emit("Please apply the TreeLoc first", "warning")
-                    return False
-
-                pred_treeloc_conf = np.array(pc.getScalarField(conf_field).asArray()).astype(np.float32)
-
-                rad_field = pc.getScalarFieldIndexByName(f"treeloc_radius")
-                if rad_field < 0:
-                    self.showNotification.emit("Please apply the TreeLoc first", "warning")
-                    return False
-
-                pred_treeloc_rad = np.array(pc.getScalarField(rad_field).asArray()).astype(np.float32)
-                pred_treeloc_conf_rads = np.concatenate([pcd[:, :3], pred_treeloc_conf[:, np.newaxis], pred_treeloc_rad[:, np.newaxis]], axis=1)
-
-                from .treeisonet.treeLoc import postPeakExtraction
-
-                # Set progress to 5%
-                self.progressUpdated.emit(5)
-
-                # Run the peak extraction
-                filtered_data = pred_treeloc_conf_rads[pred_treeloc_conf_rads[:, -2] > conf_thresh]
-                # QApplication.instance().processEvents()
-                self.progressUpdated.emit(10)
-                # Create and configure the worker
-                worker = Worker(postPeakExtraction,
-                                filtered_data,
-                                K=5,
-                                max_gap=max_gap,
-                                min_rad=min_rad,
-                                nms_thresh=nms_thresh,
-                                progress_callback=self.progressUpdated.emit
-                                )
-                worker.done.connect(lambda success, pred_treelocs:
-                                        self._handle_postRefineTreeLoc_result(success, pred_treelocs, pc))
-                worker.errorOccurred.connect(lambda error:
-                                             self.showNotification.emit(f"Error in TreeLoc processing: {error}", "error"))
-
-                self.run_worker(worker)
-
-                return True
-
-        except Exception as e:
-            self.showNotification.emit(f"Error in TreeLoc processing: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-    def _handle_postRefineTreeLoc_result(self, success, pred_treelocs, pc):
-        """Handle the results from the worker thread for postRefineTreeLoc"""
-        if not success or pred_treelocs is None:
-            return
-
-        try:
-            # Set progress to 100%
-            self.progressUpdated.emit(100)
-
-            self.showNotification.emit(f"Number of tree locations extracted: {str(len(pred_treelocs))}", "error")
-            self.showLocations(pc, pred_treelocs)
-
-            self.showNotification.emit(f"TreeLoc processing completed for {pc.getName()}", "success")
-
-        except Exception as e:
-            self.showNotification.emit(f"Error updating results: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-
-    @Slot(bool, float, float, result=bool)
-    def treeOff(self, use_gpu, custom_voxel_res_xy, custom_voxel_res_z):
-        """Apply component filtering to the selected point cloud using 3D deep learning"""
-        print(f"Apply TreeOff segmentation with use_gpu={use_gpu}")
-        print(f"Currently selected model: {self.selected_model}")
-
-        if not self.checkSelection():
-            return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-            # Get selected model
-            if not self.selected_model:
-                self.showNotification.emit("No model selected", "error")
-                return False
-
-            model_name = self.selected_model
-            print(f"Using model: {model_name}")
-
-            # Configure paths
-            config_file = os.path.join(self.current_directory, 'treeisonet', f'{model_name}.json')
-            model_path = os.path.join(self.model_local_path, f"{model_name}.pth")
-
-            # Check if model exists
-            if not self.checkModelExistence(model_path,model_name):
-                return False
-
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                # Get point cloud data
-                pcd = pc.points()
-
-                treeloc = self.treeLocations(pc)
-                if treeloc is None or len(treeloc) == 0:
-                    self.showNotification.emit('Please extract tree locations by running TreeLoc first (they are read from the child cloud named "..._loc")', "warning")
-                    self.progressUpdated.emit(0)
-                    return False
-
-                # Import DL filter module
-                from .treeisonet.treeOff import treeOff
-
-                # Set progress to 0%
-                self.progressUpdated.emit(5)
-
-                treefilter_field = pc.getScalarFieldIndexByName("treefilter")
-                if treefilter_field >= 0:
-                    treefilter = np.array(pc.getScalarField(treefilter_field).asArray()).astype(np.int32)
-                    treefilter_ind = treefilter > 1.0
-                    pcd_abg = pcd[treefilter_ind]
-                else:
-                    pcd_abg = pcd
-                    treefilter_ind = None
-
-
-                # Create and configure the worker
-                worker = Worker(treeOff,
-                                config_file,
-                                pcd_abg,
-                                treeloc,
-                                model_path,
-                                use_cuda=use_gpu,
-                                custom_resolution=np.array([custom_voxel_res_xy,custom_voxel_res_xy,custom_voxel_res_z]),
-                                progress_callback=self.progressUpdated.emit
-                                )
-                worker.done.connect(lambda success, preds:
-                                        self._handle_treeOff_result(success, preds, pc, treefilter_ind))
-                worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error in TreeOff processing: {error}","error"))
-
-                self.run_worker(worker)
-
-                return True
-
-        except Exception as e:
-            self.showNotification.emit(f"Error in TreeOff processing: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-    def _handle_treeOff_result(self, success, preds, pc, treefilter_ind):
-        """Handle the results from the worker thread for treeOff"""
-        if not success or preds is None:
-            return
-
-        try:
-            # Set progress to 100%
-            self.progressUpdated.emit(100)
-
-            # Process the results
-            pred_treeitc = np.zeros(len(pc.points()), dtype=np.int32)
-            if treefilter_ind is not None:
-                pred_treeitc[treefilter_ind] = preds
-            else:
-                pred_treeitc = preds
-
-            self.showField(pc, "treeoff", pred_treeitc)
-
-            self.showNotification.emit(f"TreeOff processing completed for {pc.getName()}", "success")
-            return True
-
-        except Exception as e:
-            self.showNotification.emit(f"Error in TreeOff processing: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-    @Slot(float,float,result=bool)
-    def stemClusterSP(self,resolution=0.06,max_gap=0.3):
-        print("Apply stemClusterSP")
-        if not self.checkSelection():
-            return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-                # Get point cloud data
-                pcd = pc.points()
-
-                self.progressUpdated.emit(5)
-
-                stemcls_field = pc.getScalarFieldIndexByName("stemcls")
-                if stemcls_field < 0:  # ccPointCloud(point cloud),ccHObject(grouped)
-                    self.showNotification.emit("Please extract stems points by running stemcls first", "warning")
-                    self.progressUpdated.emit(0)
-                    return False
-                stemcls = np.array(pc.getScalarField(stemcls_field).asArray()).astype(np.int32)
-
-                stembase = self.treeLocations(pc)
-                if stembase is None or len(stembase) == 0:
-                    self.showNotification.emit('Please extract stem locations by running TreeLoc first (they are read from the child cloud named "..._loc")', "warning")
-                    self.progressUpdated.emit(0)
-                    return False
-
-                from .treeisonet.stemCluster import shortestpath3D
-
-                # Create and configure the worker
-                worker = Worker(shortestpath3D,
-                                pcd,
-                                stemcls,
-                                stembase,
-                                min_res=resolution,
-                                max_isolated_distance=max_gap,
-                                progress_callback=self.progressUpdated.emit
-                                )
-
-                worker.done.connect(lambda success, preds:self._handle_stemClusterSP_result(success, preds, pc))
-                worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error in clustering stem points: {str(error)}", "error"))
-
-                self.run_worker(worker)
-
-                return True
-        except Exception as e:
-            self.showNotification.emit(f"Error in clustering stem points: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-    def _handle_stemClusterSP_result(self, success, stemoff, pc):
-        """Handle the results from the worker thread for stemClusterSP"""
-        if not success or stemoff is None:
-            return
-
-        try:
-            # Set progress to 100%
-            self.progressUpdated.emit(100)
-            stemoff_field = pc.getScalarFieldIndexByName("stemoff")
-            if stemoff_field < 0:
-                stemoff_field = pc.addScalarField("stemoff")
-            sfArray = pc.getScalarField(stemoff_field).asArray()
-            sfArray[:] = stemoff
-            pc.getScalarField(stemoff_field).computeMinAndMax()  # must call this before the scalar field is updated in CC
-            pc.setCurrentDisplayedScalarField(stemoff_field)
-            pc.showSF(True)
-
-            CC.redrawAll()
-            CC.updateUI()
-
-            self.showNotification.emit(f"stemClusterSP processing completed for {pc.getName()}", "success")
-
-            return True
-        except Exception as e:
-            self.showNotification.emit(f"Error in stemClusterSP processing: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-    @Slot(float,int,float,float,result=bool)
-    def crownClusterSP(self,resolution=0.06,K=5,reg_strength=1.0,max_gap=0.3):
-        print("Apply crownClusterSP")
-        if not self.checkSelection():
-            return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                # Get point cloud data
-                pcd0 = pc.points()
-                pcd=pcd0[:,:3]-np.min(pcd0[:,:3],0)
-                # n_pts=len(pcd)
-
-                stemoff_field = pc.getScalarFieldIndexByName("stemoff")
-                if stemoff_field < 0:  # ccPointCloud(point cloud),ccHObject(grouped)
-                    self.showNotification.emit("Please isolate stems points by running stemClusterSP first", "warning")
-                    return False
-                stemoff = np.array(pc.getScalarField(stemoff_field).asArray()).astype(np.int32)
-
-                self.progressUpdated.emit(5)
-
-                treefilter_field = pc.getScalarFieldIndexByName("treefilter")
-                if treefilter_field >= 0:
-                    treefilter = np.array(pc.getScalarField(treefilter_field).asArray()).astype(np.int32)
-                    treefilter_ind = treefilter > 1.0
-                    pcd_abg = pcd[treefilter_ind,:3]
-                    stemoff_abg = stemoff[treefilter_ind]
-                else:
-                    pcd_abg = pcd[:,:3]
-                    stemoff_abg = stemoff
-                    treefilter_ind = None
-
-                from .treeisonet.crownCluster import init_cutpursuit
-
-                    # print("Starting init_segs")
-                    # init_segs, n_segs = init_cutpursuit(pcd_abg, K=K, reg_strength=reg_strength, resolution=resolution,progress_callback=wrapped_callback)
-                    # print("Finished init_segs")
-                    # pred_itc = shortestpath3D(pcd_abg, stemoff_abg, init_segs, min_res=resolution,max_isolated_distance=max_gap,progress_callback=wrapped_callback)
-                    # print("Finished clustering")
-                    # itc = np.zeros(n_pts, dtype=np.int32)
-                    # if treefilter_ind is not None:
-                    #     itc[treefilter_ind] = pred_itc
-                    # else:
-                    #     itc = pred_itc
-                    # return itc
-
-                # Create and configure the worker
-                worker = Worker(init_cutpursuit,pcd_abg, min_res=resolution, K=K, reg_strength=reg_strength, progress_callback=self.progressUpdated.emit)
-                worker.done.connect(lambda success, results:self._handle_crownClusterSP_result(success, results, pc,pcd_abg,treefilter_ind, stemoff_abg,resolution,max_gap))
-                worker.errorOccurred.connect(lambda error:self.showNotification.emit(f"Error in clustering crowns to stems: {str(error)}", "error"))
-
-                self.run_worker(worker)
-                return True
-
-        except Exception as e:
-            self.showNotification.emit(f"Error in clustering crowns to stems: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-
-    def _handle_crownClusterSP_result(self, success, results, pc, pcd_abg,treefilter_ind, stemoff_abg,resolution,max_gap):
-        """Handle the results from the worker thread for crownClusterSP"""
-        if not success or results is None:
-            return
-
-        try:
-            init_segs, n_segs = results
-
-            from .treeisonet.crownCluster import shortestpath3D
-            pred_itc = shortestpath3D(pcd_abg, stemoff_abg, init_segs, min_res=resolution,max_isolated_distance=max_gap)
-            print("Finished clustering")
-            itc = np.zeros(len(pc.points()), dtype=np.int32)
-            if treefilter_ind is not None:
-                itc[treefilter_ind] = pred_itc
-            else:
-                itc = pred_itc
-
-            # Set progress to 100%
-            self.progressUpdated.emit(100)
-            itc_field = pc.getScalarFieldIndexByName("itc")
-            if itc_field < 0:
-                itc_field = pc.addScalarField("itc")
-            sfArray = pc.getScalarField(itc_field).asArray()
-
-            sfArray[:] = itc
-            pc.getScalarField(itc_field).computeMinAndMax()  # must call this before the scalar field is updated in CC
-            pc.setCurrentDisplayedScalarField(itc_field)
-            pc.showSF(True)
-            CC.redrawAll()
-            CC.updateUI()
-
-            self.showNotification.emit(f"crownClusterSP processing completed for {pc.getName()}", "success")
-
-            return True
-        except Exception as e:
-            self.showNotification.emit(f"Error in crownClusterSP processing: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-
-    @Slot(bool, result=bool)
-    def crownOff(self, use_gpu):
-        """Apply component filtering to the selected point cloud using 3D deep learning"""
-        print(f"Apply crownoff with use_gpu={use_gpu}")
-        print(f"Currently selected model: {self.selected_model}")
-
-        if not self.checkSelection():
-            return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-
-            model_name = self.selected_model
-            print(f"Using model: {model_name}")
-
-            # Configure paths
-            config_file = os.path.join(self.current_directory, 'treeisonet', f'{model_name}.json')
-            model_path = os.path.join(self.model_local_path, f"{model_name}.pth")
-
-            # Check if model exists
-            if not self.checkModelExistence(model_path,model_name):
-                return False
-
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                # Get point cloud data
-                pcd = pc.points()
-                # Get selected model
-                if not self.selected_model:
-                    self.showNotification.emit("No model selected", "error")
-                    return False
-
-                # Import DL filter module
-                from .treeisonet.crownOff import crownOff
-                # Set progress to 0%
-                self.progressUpdated.emit(5)
-
-                itc_field = pc.getScalarFieldIndexByName(f"stemoff")
-                if itc_field < 0:
-                    self.showNotification.emit("Please apply the StemClustering SP first", "warning")
-                    self.progressUpdated.emit(0)
-                    return
-                stem_id = np.array(pc.getScalarField(itc_field).asArray()).astype(np.int32)
-
-                treefilter_field = pc.getScalarFieldIndexByName("treefilter")
-                if treefilter_field >= 0:
-                    treefilter = np.array(pc.getScalarField(treefilter_field).asArray()).astype(np.int32)
-                    treefilter_ind = treefilter > 1.0
-                    pcd_abg = pcd[treefilter_ind]
-                    stem_id=stem_id[treefilter_ind]
-                else:
-                    pcd_abg = pcd
-                    treefilter_ind = None
-
-                # Create and set up the worker
-                worker = Worker(crownOff,
-                                config_file,
-                                pcd_abg,
-                                stem_id,
-                                model_path,
-                                use_cuda=use_gpu,
-                                progress_callback=self.progressUpdated.emit
-                                )
-                worker.done.connect(lambda success, preds: self._handle_crownoff_result(success, preds, pc,treefilter_ind))
-                worker.errorOccurred.connect(lambda error: self.showNotification.emit(f"Error in crownoff processing: {error}", "error"))
-
-                self.run_worker(worker)
-
-                return True
-
-        except Exception as e:
-            self.showNotification.emit(f"Error in crownoff processing: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-    def _handle_crownoff_result(self, success, preds, pc,treefilter_ind):
-        """Handle the results from the worker thread for crownOff"""
-        if not success or preds is None:
-            return
-        self.progressUpdated.emit(100)
-        try:
-            # Process the results
-            pred_treeitc = np.zeros(len(pc.points()), dtype=np.int32)
-            if treefilter_ind is not None:
-                pred_treeitc[treefilter_ind] = preds
-            else:
-                pred_treeitc = preds
-            self.showField(pc, "itc", pred_treeitc)
-
-            self.showNotification.emit(f"CrownOff processing completed for {pc.getName()}", "success")
-
-        except Exception as e:
-            self.showNotification.emit(f"Error updating results: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-
-
-    @Slot(float,result=bool)
-    def treeStat(self,dtm_resolution):
-        """Apply component filtering to the selected point cloud using 3D deep learning"""
-        print("Apply TreeStat")
-        if not self.checkSelection():
-            return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                # Get point cloud data
-                pcd = pc.points()
-
-
-                from .treeisonet.treeStat import treeStat
-
-                # Set progress to 0%
-                self.progressUpdated.emit(5)
-
-                itc_field = pc.getScalarFieldIndexByName(f"treeoff")
-                if itc_field < 0:
-                    itc_field = pc.getScalarFieldIndexByName(f"itc")
-                if itc_field < 0:
-                    self.showNotification.emit("Please apply the TreeOff first", "warning")
-                    self.progressUpdated.emit(0)
-                    return
-                itc_id = np.array(pc.getScalarField(itc_field).asArray()).astype(np.int32)
-
-                treefilter_field = pc.getScalarFieldIndexByName(f"treefilter")
-                if treefilter_field>=0:
-                    treefilter = np.array(pc.getScalarField(treefilter_field).asArray()).astype(np.int32)
-                else:
-                    treefilter=None
-
-                outpath = os.path.join(self.log_local_path, f"{pc.getName()}_treestat.csv")
-                global_shift=pc.getGlobalShift()
-                # print(global_shift)
-                pcd_min=np.array([-global_shift.x,-global_shift.y,-global_shift.z])
-                treeStat(pcd,itc_id,pcd_min=pcd_min,treefilter=treefilter,outpath=outpath,dtm_resolution=dtm_resolution,progress_callback=lambda p: self.progressUpdated.emit(p))
-                self.showNotification.emit(f"TreeStat completed {pc.getName()}. Please open the output folder.", "success")
-                self.progressUpdated.emit(100)
-                return True
-        except Exception as e:
-            self.showNotification.emit(f"Error in extracting tree stats: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-
+        return self.runStep("TreeLoc", lambda pc: partial(steps.tree_tops, confidence=conf_thresh, min_radius=min_rad,
+                                                         max_gap=max_gap, nms=nms_thresh))
+
+    @Slot(float, int, result=bool)
+    def applyNoiseClean(self, max_gap=3.0, min_pts=100):
+        return self.runStep("Small-cluster removal", lambda pc: partial(steps.clean, max_gap=max_gap, min_points=min_pts))
+
+    @Slot(bool, float, float, float, result=bool)
+    def createDTM(self, tileEnable, tileSize, bufferSize, resolution):
+        return self.runStep("DTM", lambda pc: partial(steps.dtm, resolution=resolution,
+                                                     tile_size=tileSize if tileEnable else None, buffer_size=bufferSize))
+
+    @Slot(float, float, result=bool)
+    def stemClusterSP(self, resolution=0.06, max_gap=0.3):
+        return self.runStep("stemClusterSP", lambda pc: partial(steps.stem_cluster, resolution=resolution, max_gap=max_gap))
+
+    @Slot(float, int, float, float, result=bool)
+    def crownClusterSP(self, resolution=0.06, K=5, reg_strength=1.0, max_gap=0.3):
+        return self.runStep("crownClusterSP", lambda pc: partial(steps.crown_cluster, resolution=resolution, k=K,
+                                                                strength=reg_strength, max_gap=max_gap))
+
+    @Slot(float, result=bool)
+    def treeStat(self, dtm_resolution):
+        def prepare(pc):
+            shift = pc.getGlobalShift()
+            return partial(steps.tree_stat, outpath=os.path.join(self.log_local_path, f"{pc.getName()}_treestat.csv"),
+                           origin=np.array([-shift.x, -shift.y, -shift.z]), dtm_resolution=dtm_resolution)
+
+        return self.runStep("TreeStat", prepare)
 
     @Slot(int, float, int, float, result=bool)
     def applyQSMInitSegmentation(self, stem_k, stem_strength, branch_k, branch_strength):
-        """Apply initial segmentation for QSM"""
-        if not self.checkSelection():
-            return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                # Get point cloud data
-                pcd0 = pc.points()
-                pcd=pcd0[:,:3]-np.min(pcd0[:,:3],0)
-                n_pts = len(pcd)
-
-                # Check for stemcls field
-                stemcls_field = pc.getScalarFieldIndexByName("stemcls")
-                if stemcls_field < 0:
-                    self.showNotification.emit("Please extract stem points by running stemcls first", "warning")
-                    return False
-
-                stemcls = np.array(pc.getScalarField(stemcls_field).asArray()).astype(np.float32)
-
-                # Combine point coordinates with stem classification
-                pcd_with_class = np.concatenate([pcd.astype(np.float32), stemcls[:, np.newaxis]], axis=1)
-
-                # Check for branch classification
-                branchcls_field = pc.getScalarFieldIndexByName("branchcls")
-                if branchcls_field >= 0:
-                    branchcls = np.array(pc.getScalarField(branchcls_field).asArray()).astype(np.float32)
-                    branch_ind = branchcls > 1.0
-                    pcd_with_class = pcd_with_class[branch_ind]
-
-                # Import QSM module
-                from .qsm import applyQSM
-
-                # Set progress to 0%
-                self.progressUpdated.emit(5)
-
-                # Apply initial segmentation
-                init_segs_labels = applyQSM.initSegmentation(
-                    pcd_with_class,
-                    stem_k,
-                    stem_strength,
-                    branch_k,
-                    branch_strength,
-                    progress_callback=lambda p: self.progressUpdated.emit(p)
-                )
-
-                # Prepare results for all points
-                init_segs = np.zeros(n_pts, dtype=np.int32)
-                if branchcls_field >= 0:
-                    init_segs[branch_ind] = init_segs_labels
-                else:
-                    init_segs = init_segs_labels
-
-                # Update CloudCompare scalar field
-                init_segs_field = pc.getScalarFieldIndexByName("init_segs")
-                if init_segs_field < 0:
-                    init_segs_field = pc.addScalarField("init_segs")
-
-                sfArray = pc.getScalarField(init_segs_field).asArray()
-                sfArray[:] = init_segs
-                pc.getScalarField(init_segs_field).computeMinAndMax()
-                pc.setCurrentDisplayedScalarField(init_segs_field)
-                pc.showSF(True)
-
-                # Update UI
-                CC.redrawAll()
-                CC.updateUI()
-
-                self.progressUpdated.emit(100)
-                self.showNotification.emit(f"Initial segmentation completed for {pc.getName()}", "success")
-
-            return True
-
-        except Exception as e:
-            self.showNotification.emit(f"Error in initial segmentation: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
-
-
+        return self.runStep("Initial segmentation", lambda pc: partial(
+            steps.qsm_segments, stem_k=stem_k, stem_strength=stem_strength, branch_k=branch_k, branch_strength=branch_strength))
 
     @Slot(float, float, result=bool)
     def applyQSM(self, gap_connectivity, max_gap):
-        """Apply QSM to create tree structure models"""
-        if not self.checkSelection():
-            return False
-
-        try:
-            # Get selected entities
-            pcs = CC.getSelectedEntities()
-
-            for pc in pcs:
-                if self.checkPointCloudType(type(pc).__name__):
-                    return False
-
-                # Get point cloud data
-                pcd = pc.points()
-                n_pts = len(pcd)
-
-                # Check for stemcls field
-                stemcls_field = pc.getScalarFieldIndexByName("stemcls")
-                if stemcls_field < 0:
-                    self.showNotification.emit("Please extract stem points by running stemcls first", "warning")
-                    return False
-
-                # Check for initial segmentation
-                init_segs_field = pc.getScalarFieldIndexByName("init_segs")
-                if init_segs_field < 0:
-                    self.showNotification.emit("Please run initial segmentation first", "warning")
-                    return False
-
-                stemcls = np.array(pc.getScalarField(stemcls_field).asArray()).astype(np.float32)
-                init_segs = np.array(pc.getScalarField(init_segs_field).asArray()).astype(np.float32)
-
-                # Normalize stem class values
-                stemcls = stemcls - np.min(stemcls)
-
-                # Combine point coordinates with stem classification and initial segmentation
-                pcd_with_class = np.concatenate([
-                    pcd.astype(np.float32),
-                    stemcls[:, np.newaxis],
-                    init_segs[:, np.newaxis]
-                ], axis=1)
-
-                # Check for branch classification
-                branchcls_field = pc.getScalarFieldIndexByName("branchcls")
-                if branchcls_field >= 0:
-                    branchcls = np.array(pc.getScalarField(branchcls_field).asArray()).astype(np.float32)
-                    branch_ind = branchcls > 1.0
-                    pcd_with_class = pcd_with_class[branch_ind]
-
-                # Import QSM module
-                from .qsm import applyQSM
-
-                # Set progress to 0%
-                self.progressUpdated.emit(5)
-
-                # Apply QSM
-                tree, segs_centroids, segs_labels, tree_centroid_radius = applyQSM.applyQSM(
-                    pcd_with_class,
-                    max_connectivity_search_distance=gap_connectivity,
-                    occlusion_distance_cutoff=max_gap,
-                    progress_callback=lambda p: self.progressUpdated.emit(p)
-                )
-
-                # Create branch medial structure in CloudCompare
-                pcd_wrapper = pycc.ccHObject(f"{pc.getName()}_branch_medial")
-
-                for i, branch in enumerate(tree):
-                    branch_medial_pcd = pycc.ccPointCloud(f"{pc.getName()}_branch_medial")
-
-                    for node in branch:
-                        branch_medial_pcd.addPoint(cccorelib.CCVector3(
-                            segs_centroids[node][0],
-                            segs_centroids[node][1],
-                            segs_centroids[node][2]
-                        ))
-
-                    branch_polyline = pycc.ccPolyline(branch_medial_pcd)
-                    branch_polyline.setClosed(False)
-                    branch_polyline.addPointIndex(0, branch_medial_pcd.size())
-
-                    if i == 0:
-                        branch_polyline.setName(f"Stem")
-                    else:
-                        branch_polyline.setName(f"Branch_{i}")
-
-                    pcd_wrapper.addChild(branch_polyline)
-                    CC.addToDB(branch_polyline)
-
-                CC.addToDB(pcd_wrapper)
-
-                # Save tree structure to OBJ and XML files
-                obj_path = os.path.join(self.log_local_path, f"{pc.getName()}_woodobj.obj")
-                xml_path = os.path.join(self.log_local_path, f"{pc.getName()}_wood.xml")
-
-                applyQSM.saveTreeToObj(tree_centroid_radius, obj_path)
-                applyQSM.saveTreeToXML(tree, tree_centroid_radius, xml_path)
-
-                self.progressUpdated.emit(90)
-
-                # Load the OBJ file into CloudCompare
-                params = pycc.FileIOFilter.LoadParameters()
-                params.parentWidget = CC.getMainWindow()
-                obj = CC.loadFile(obj_path, params)
-
-                # Update segmentation scalar field
-                segs_field = pc.getScalarFieldIndexByName("segs")
-                if segs_field < 0:
-                    segs_field = pc.addScalarField("segs")
-
-                sfArray = pc.getScalarField(segs_field).asArray()
-
-                if branchcls_field >= 0:
-                    sfArray[:] = np.zeros(n_pts)
-                    sfArray[branch_ind] = segs_labels
-                else:
-                    sfArray[:] = segs_labels
-
-                pc.getScalarField(segs_field).computeMinAndMax()
-                pc.setCurrentDisplayedScalarField(segs_field)
-                pc.showSF(True)
-
-                # Update UI
-                CC.redrawAll()
-                CC.updateUI()
-
-                self.progressUpdated.emit(100)
-                self.showNotification.emit(f"QSM processing completed for {pc.getName()}", "success")
-
-            return True
-
-        except Exception as e:
-            self.showNotification.emit(f"Error in QSM processing: {str(e)}", "error")
-            self.progressUpdated.emit(0)
-            return False
+        return self.runStep("QSM", lambda pc: partial(
+            steps.qsm, obj_path=os.path.join(self.log_local_path, f"{pc.getName()}_woodobj.obj"),
+            xml_path=os.path.join(self.log_local_path, f"{pc.getName()}_wood.xml"),
+            gap_connectivity=gap_connectivity, max_gap=max_gap))
 
     @Slot(str, result=bool)
     def copyToClipboard(self, text):
@@ -1422,13 +387,6 @@ class WebInterface(QObject):
             self.showNotification.emit(f"Failed to copy text: {str(e)}", "error")
             return False
 
-    @Slot(str, result=str)
-    def getSelectedModel(self, model_name):
-        """Store and return the currently selected model from the UI"""
-        print(f"Python received selected model: {model_name}")
-        # Store the selected model name for use in other methods
-        self.selected_model = model_name
-        return model_name
 
 
 # ===========================================================================
@@ -1726,9 +684,9 @@ def _ispin(value, lo, hi, step=1, width=90):
 class ModelSelector(QWidget):
     """Reusable 'Predefined models' row: dropdown + Model path + Download.
 
-    Lists the backend's models whose name starts with `prefix` and contains every
-    part `parts_getter()` returns (the sensor, the module, ...) as `_part_`, and
-    wires the buttons to the backend slots.
+    Lists the models whose name starts with `prefix` and contains every part
+    `parts_getter()` returns (the sensor, the module, ...), and wires the buttons
+    to the backend slots.
     """
 
     def __init__(self, backend, prefix, on_selected, parts_getter=lambda: (), parent=None):
@@ -1766,17 +724,10 @@ class ModelSelector(QWidget):
         self.refresh()
 
     def refresh(self):
-        """(Re)populate from backend.getModelList(), filtered by prefix + name parts."""
-        try:
-            data = json.loads(self.backend.getModelList())
-            models = data.get("models", [])
-        except Exception:
-            models = []
-        parts = self.parts_getter()
+        """(Re)populate with the models of the prefix and the current name parts."""
         self.combo.blockSignals(True)
         self.combo.clear()
-        self.combo.addItems([m for m in models
-                             if m.startswith(self.prefix) and all(f"_{part}_" in m for part in parts)])
+        self.combo.addItems(steps.models(self.prefix, *self.parts_getter()))
         self.combo.blockSignals(False)
         # No model in the list: the selected step does not use one
         self.combo.setEnabled(self.combo.count() > 0)
@@ -1785,10 +736,8 @@ class ModelSelector(QWidget):
             self._changed(self.combo.currentText())
 
     def _changed(self, name):
-        if name:
-            self.backend.getSelectedModel(name)
-            if self.on_selected:
-                self.on_selected(name)
+        if name and self.on_selected:
+            self.on_selected(name)
 
     def _download(self):
         name = self.combo.currentText()
@@ -1827,7 +776,6 @@ class TreeAIBoxNative(QMainWindow):
         self.tabs.addTab(self._build_qsm_tab(), "QSM")
         self.tabs.addTab(self._build_urbanfiltering_tab(), "UrbanFiltering")
         self.tabs.addTab(self._build_about_tab(), "About")
-        self.tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self.tabs, 1)
 
         # Shared bottom bar: progress + notification.
@@ -1845,15 +793,6 @@ class TreeAIBoxNative(QMainWindow):
 
         self.setCentralWidget(central)
         self._apply_hand_cursor()
-
-    def _on_tab_changed(self, _index):
-        """Re-assert the active tab's selected model so the backend's single
-        selected_model matches the visible tab (each tab has its own dropdown)."""
-        for attr in ("tf_models", "tin_models", "wc_models", "uf_models"):
-            sel = getattr(self, attr, None)
-            if sel is not None and sel.isVisible() and sel.current():
-                self.backend.getSelectedModel(sel.current())
-                break
 
     def _apply_hand_cursor(self):
         """Show a pointing-hand cursor on all clickable controls (the native
@@ -2134,16 +1073,7 @@ class TreeAIBoxNative(QMainWindow):
             self.tf_resolution.value())
 
     def _apply_treefiltering(self):
-        model = self.tf_models.current()
-        if model in sam3d.SETTINGS:
-            self.backend.applySam3d(model, self.gpu_global.isChecked())
-            return
-        # Re-assert this tab's selected model (web UI reads it at apply time).
-        if model:
-            self.backend.getSelectedModel(model)
-        # As in the web UI: the TLS and UAV models classify the slab above the ground
-        # (bottom only); the ALS models classify the whole height.
-        self.backend.compFilter(self.gpu_global.isChecked(), "treefilter", not self.tf_als.isChecked(), "filter")
+        self.backend.applyModel(self.tf_models.current(), self.gpu_global.isChecked())
 
     # ===================== TreeisoNet tab =====================
     def _build_treeisonet_tab(self):
@@ -2421,33 +1351,18 @@ class TreeAIBoxNative(QMainWindow):
             self.tin_als_w.setVisible(als)
 
     def _apply_treeisonet(self):
-        gpu = self.gpu_global.isChecked()
-        model = self.tin_models.current()
-        if model in sam3d.SETTINGS:
-            self.backend.applySam3d(model, gpu)
-            return
-        if model:
-            self.backend.getSelectedModel(model)
-        if self.tin_m_stemcls.isChecked():
-            self.backend.compFilter(gpu, "stemcls", False, "treeisonet")
-        elif self.tin_m_treeloc.isChecked():
-            if_stem = ("tls" in model) or ("uav" in model)
-            vx = self.tin_vox_xy.value() if self.tin_vox_custom.isChecked() else 0.0
-            vz = self.tin_vox_z.value() if self.tin_vox_custom.isChecked() else 0.0
-            self.backend.treeLoc(gpu, if_stem, self.tin_cutoff.value(), self.tin_conf.value(),
-                                 self.tin_minrad.value(), self.tin_maxgap.value(),
-                                 self.tin_nms.value(), vx, vz)
-        elif self.tin_m_treeoff.isChecked():
-            vx = self.tin_vox_xy.value() if self.tin_vox_custom.isChecked() else 0.0
-            vz = self.tin_vox_z.value() if self.tin_vox_custom.isChecked() else 0.0
-            self.backend.treeOff(gpu, vx, vz)
-        elif self.tin_m_sp.isChecked():
+        if self.tin_m_sp.isChecked():
             self.backend.stemClusterSP(self.tin_sp_res.value(), self.tin_sp_gap.value())
-        elif self.tin_m_crownoff.isChecked():
-            self.backend.crownOff(gpu)
         elif self.tin_m_treeisosp.isChecked():
             self.backend.crownClusterSP(self.tin_cc_res.value(), self.tin_cc_k.value(),
                                         self.tin_cc_lambda.value(), self.tin_cc_gap.value())
+        else:
+            custom = self.tin_vox_custom.isChecked()
+            self.backend.applyModel(
+                self.tin_models.current(), self.gpu_global.isChecked(),
+                cutoff=self.tin_cutoff.value(), confidence=self.tin_conf.value(), min_radius=self.tin_minrad.value(),
+                max_gap=self.tin_maxgap.value(), nms=self.tin_nms.value(),
+                voxel=(self.tin_vox_xy.value(), self.tin_vox_z.value()) if custom else (0.0, 0.0))
 
     # ===================== WoodCls tab =====================
     def _build_woodcls_tab(self):
@@ -2494,14 +1409,7 @@ class TreeAIBoxNative(QMainWindow):
         self.wc_models.refresh()
 
     def _apply_woodcls(self):
-        model = self.wc_models.current()
-        if model in sam3d.SETTINGS:
-            self.backend.applySam3d(model, self.gpu_global.isChecked())
-            return
-        comp = self._wc_comp_token()  # 'stem' -> stemcls, 'branch' -> branchcls
-        if model:
-            self.backend.getSelectedModel(model)
-        self.backend.compFilter(self.gpu_global.isChecked(), f"{comp}cls", False, "filter")
+        self.backend.applyModel(self.wc_models.current(), self.gpu_global.isChecked())
 
     # ===================== QSM tab =====================
     def _build_qsm_tab(self):
@@ -2584,10 +1492,7 @@ class TreeAIBoxNative(QMainWindow):
         return split
 
     def _apply_urbanfiltering(self):
-        if self.uf_models.current():
-            self.backend.getSelectedModel(self.uf_models.current())
-        # Urban scene multi-class filter; bottom only, as the web 'urbanfilter' component was.
-        self.backend.compFilter(self.gpu_global.isChecked(), "urbanfilter", True, "filter")
+        self.backend.applyModel(self.uf_models.current(), self.gpu_global.isChecked())
 
     # ===================== About tab =====================
     def _build_about_tab(self):
