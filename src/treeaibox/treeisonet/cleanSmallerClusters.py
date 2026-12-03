@@ -42,7 +42,8 @@ def applySmallClusterClean(pcd,max_gap_clean=0.0,min_points_clean=0,MIN_RES = 0.
     # assert(min_points_clean>0)
 
     pcd_ijk, pcd_ijk_reverse_index = np.unique(np.floor((pcd[:, :3] - np.min(pcd[:, :3], axis=0)) / MIN_RES), axis=0,return_inverse=True)
-    csgraph = create_sparse_graph(pcd_ijk, k=10, max_distance=max_gap_clean)
+    # the points are on a grid of MIN_RES metres from here on: the gap, given in metres, is counted in cells
+    csgraph = create_sparse_graph(pcd_ijk, k=10, max_distance=max_gap_clean / MIN_RES)
     n_components, labels = connected_components(csgraph, connection='strong', return_labels=True)
     labels_unq, labels_unq_reverse_index, labels_counts = np.unique(labels, return_inverse=True, return_counts=True)
 
@@ -67,12 +68,6 @@ if __name__ =='__main__':
     stem_ind=pcd[:,-1]==2
     pcd=pcd[stem_ind]
 
-    pcd_ijk, pcd_ijk_reverse_index = np.unique(np.floor((pcd[:, :3] - np.min(pcd[:, :3], axis=0)) / MIN_RES), axis=0, return_inverse=True)
-    csgraph = create_sparse_graph(pcd_ijk, k=10, max_distance=max_gap_clean)
-    n_components, labels = connected_components(csgraph, connection='strong', return_labels=True)
-    labels_unq, labels_unq_reverse_index,labels_counts = np.unique(labels, return_inverse=True, return_counts=True)
+    cluster_sizes = applySmallClusterClean(pcd, max_gap_clean, min_points_clean, MIN_RES)
 
-    labels_reverse_counts = labels_counts[labels_unq_reverse_index]
-    labels_reverse_counts[labels_reverse_counts < min_points_clean] = 0
-
-    np.savetxt(r"C:\Users\ZXI\Downloads\tmp.txt",np.concatenate([pcd,labels_reverse_counts[pcd_ijk_reverse_index,np.newaxis]],axis=-1))
+    np.savetxt(r"C:\Users\ZXI\Downloads\tmp.txt",np.concatenate([pcd,cluster_sizes[:,np.newaxis]],axis=-1))

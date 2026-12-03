@@ -61,8 +61,7 @@ SETTINGS = {"cutoff": "SegFormer TLS/UAV model: height ratio (0-1) below which s
             "nms": "SegFormer ALS model: overlap above which the lower of two tree tops is dropped",
             "voxel": "SegFormer ALS model: horizontal and vertical voxel size (m); 0 0 for the model's own",
             "max_gap": "largest gap (m) the step bridges",
-            ("clean", "max_gap"): "cells of the 3 cm grid within this many cells of each other form a cluster",
-            "min_points": "a cluster of fewer cells of the 3 cm grid is removed",
+            "min_points": "a cluster that fills fewer cells of a 3 cm grid is removed",
             "resolution": "grid or voxel size (m)",
             "tile_size": "process the cloud in tiles of this size (m)",
             "buffer_size": "overlap of the tiles (m)",
@@ -300,10 +299,10 @@ def main(argv=None):
                                               "or the one named by the environment variable TREEAIBOX_MODELS)")
         sub.add_argument("--cpu", action="store_true", help="do not use the GPU")
 
-    def settings(sub, step, chosen):
+    def settings(sub, chosen):
         """Add the options for a step's settings, {name: default}."""
         for name, default in chosen.items():
-            option, about = "--" + name.replace("_", "-"), SETTINGS.get((step, name), SETTINGS[name])
+            option, about = "--" + name.replace("_", "-"), SETTINGS[name]
             if name == "voxel":
                 sub.add_argument(option, type=float, nargs=2, default=default, metavar=("XY", "Z"), help=about)
             else:
@@ -324,7 +323,7 @@ def main(argv=None):
         if step in ("crownoff", "treeoff"):
             sub.add_argument("--locations", help="tree locations, the text file written by treeloc")
         offered = _settings([steps.run_model])       # the SegFormer TreeLoc settings; TreeOff reads the voxel size only
-        settings(sub, step, offered if step == "treeloc" else {"voxel": offered["voxel"]} if step == "treeoff" else {})
+        settings(sub, offered if step == "treeloc" else {"voxel": offered["voxel"]} if step == "treeoff" else {})
         weights(sub)
 
     for step, functions in PLAIN_STEPS.items():
@@ -333,7 +332,7 @@ def main(argv=None):
         sub.add_argument("-o", "--output", help=f"output file (default: <input>_{step}.{OUTPUT.get(step, 'laz')} next to the input)")
         if step == "stemcluster":
             sub.add_argument("--locations", required=True, help="tree locations, the text file written by treeloc")
-        settings(sub, step, _settings(functions))
+        settings(sub, _settings(functions))
 
     sub = commands.add_parser("pipeline", help="run every SAM 2-based step for a sensor, each on the previous one's output")
     sub.add_argument("input", help="LAS/LAZ file")

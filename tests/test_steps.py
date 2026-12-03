@@ -99,11 +99,18 @@ def test_clean_drops_the_small_cluster_of_stem_points():
     assert (cleaned[:500] == 2).all() and (cleaned[500:510] == 1).all() and (cleaned[510:] == 1).all()
 
 
+def test_the_gap_of_clean_is_in_metres():
+    """Two points half a metre apart are one cluster for a gap of 1 m and two for a gap of 0.3 m."""
+    pair = [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]]
+    assert steps.clean(cloud(pair), max_gap=1.0, min_points=2)["fields"]["connected_component"].tolist() == [2, 2]
+    assert steps.clean(cloud(pair), max_gap=0.3, min_points=2)["fields"]["connected_component"].tolist() == [0, 0]
+
+
 def test_clean_without_a_stem_field_gives_cluster_sizes():
     """A block of 6 x 6 x 6 neighbouring cells is one cluster of 216; a lone point is small."""
     centres = np.stack(np.meshgrid(*[(np.arange(6) + 0.5) * 0.03] * 3), axis=-1).reshape(-1, 3)
     points = np.vstack([[[0.0, 0.0, 0.0]], centres, [[50.0, 50.0, 50.0]]])      # the first point fixes the grid's corner
-    sizes = steps.clean(cloud(points), max_gap=3.0, min_points=5)["fields"]["connected_component"]
+    sizes = steps.clean(cloud(points), max_gap=0.1, min_points=5)["fields"]["connected_component"]
     assert (sizes[:217] == 216).all() and sizes[217] == 0
 
 

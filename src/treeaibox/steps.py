@@ -206,11 +206,11 @@ def dtm(cloud, resolution=1.0, tile_size=None, buffer_size=1.0, progress=_quiet)
 
 
 def clean(cloud, max_gap=3.0, min_points=100, progress=_quiet):
-    """Remove small clusters. The points are put on a 3 cm grid; cells within
-    `max_gap` cells of each other form a cluster, and a cluster of fewer than
-    `min_points` cells is small. With a stemcls field, the stem points of small
-    clusters become "other"; without one, every point gets the size of its cluster
-    (0 for a small one) in the field connected_component."""
+    """Remove small clusters. The points are put on a 3 cm grid and each occupied
+    cell is joined to its nearest cells that are no farther than `max_gap` metres;
+    a cluster of fewer than `min_points` cells is small. With a stemcls field, the
+    stem points of small clusters become "other"; without one, every point gets
+    the size of its cluster (0 for a small one) in the field connected_component."""
     from .treeisonet.cleanSmallerClusters import applySmallClusterClean
     xyz = cloud.points[:, :3] - np.min(cloud.points[:, :3], axis=0)
     stems = cloud.marked("stemcls")
