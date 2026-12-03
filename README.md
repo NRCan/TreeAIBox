@@ -125,6 +125,8 @@ In CloudCompare, open **Plugins** on the Python plugin toolbar (next to *Script 
 
 Then select a point cloud, pick your module tab, choose/download a model, adjust settings, and click **Apply**.
 
+Each model list starts with the new SAM 2.1-based models (`sam2` in the name), followed by the earlier SegFormer models. With a `sam2` model, TreeisoNet needs only **1. StemCls**, **2. TreeLoc** and **4. CrownOff3D** for TLS and UAV data, and **2. TreeLoc** and **3. TreeOff** for ALS data.
+
 ![TreeFiltering](https://github.com/user-attachments/assets/76b9dd32-a7c9-44de-9a92-f9f55806e9b7)
 ![TreeIsoNet](https://github.com/user-attachments/assets/1457ecb3-5fa3-4e00-b6b9-441bac9a1368)
 ![WoodCls](https://github.com/user-attachments/assets/7b9adfc1-76f1-4af4-9a54-e673cbf3ddc0)
@@ -135,12 +137,13 @@ When isolating ALS individual trees, set an appropriate voxel resolution (e.g., 
 
 ## ⌨️ Command line
 
-The `treeaibox` command runs the new SAM 2.1-based models on LAS/LAZ files without CloudCompare, and `treeaibox test` checks every one of them on the small clouds in `examples/data`. See [docs/cli.md](docs/cli.md).
+The `treeaibox` command runs the SAM 2.1-based models on LAS/LAZ files without CloudCompare, and `treeaibox test` checks every one of them on the small clouds in `examples/data`. A model's weights are downloaded the first time it is used. See [docs/cli.md](docs/cli.md) for the commands and the list of these models with their validation scores.
 
 ## ⚙️ Configuration
 
-- **`model_zoo.json`** lists available model names.  
-- Logs & outputs in `C:\Users\USERNAME\AppData\Local\CloudCompare\TreeAIBox\`.
+- **`model_zoo.json`** lists the SegFormer model names; the SAM 2.1-based models are the settings files in `sam3d/`.  
+- A model has one name: its settings file, its weight file on the [v1.0 release](https://github.com/NRCan/TreeAIBox/releases/tag/v1.0) and its weight file on disk are all `<name>` plus an extension.  
+- Model weights, logs & outputs in `C:\Users\USERNAME\AppData\Local\CloudCompare\TreeAIBox\`. Set the environment variable `TREEAIBOX_MODELS` to keep the weights in another folder.
 
 The table below summarizes the voxel resolution and GPU memory used by the current AI models, categorized by sensor type, task, component, and scene:
 
@@ -481,6 +484,8 @@ Dans CloudCompare, ouvrez **Plugins** dans la barre d'outils du plugin Python (�
 
 Sélectionnez ensuite un nuage de points, choisissez l’onglet du module souhaité, sélectionnez/téléchargez un modèle, ajustez les paramètres, puis cliquez sur **Apply**.
 
+Chaque liste de modèles commence par les nouveaux modèles basés sur SAM 2.1 (`sam2` dans le nom), suivis des modèles SegFormer antérieurs. Avec un modèle `sam2`, TreeisoNet ne demande que **1. StemCls**, **2. TreeLoc** et **4. CrownOff3D** pour les données TLS et UAV, et **2. TreeLoc** et **3. TreeOff** pour les données ALS.
+
 ![capture d’écran TreeIsoNet](https://github.com/user-attachments/assets/d82e3bf6-8db1-49a4-a7c2-134ce4760fec)
 ![capture d’écran WoodCls](https://github.com/user-attachments/assets/2cf1288e-d9e8-4cf8-8251-4e8e2dcd17ec)
 ![capture d’écran QSM](https://github.com/user-attachments/assets/aa1a0bc8-febe-41d1-8bdb-f952970b5017)
@@ -489,12 +494,13 @@ Lors du traitement des données ALS, définissez une résolution de voxel approp
 
 ## ⌨️ Ligne de commande
 
-La commande `treeaibox` exécute les nouveaux modèles basés sur SAM 2.1 sur des fichiers LAS/LAZ sans CloudCompare, et `treeaibox test` vérifie chacun d'eux sur les petits nuages de `examples/data`. Voir [docs/cli.md](docs/cli.md) (en anglais).
+La commande `treeaibox` exécute les modèles basés sur SAM 2.1 sur des fichiers LAS/LAZ sans CloudCompare, et `treeaibox test` vérifie chacun d'eux sur les petits nuages de `examples/data`. Les poids d'un modèle sont téléchargés à sa première utilisation. Voir [docs/cli.md](docs/cli.md) (en anglais) pour les commandes et la liste de ces modèles avec leurs scores de validation.
 
 ## ⚙️ Configuration
 
-* **`model_zoo.json`** liste les noms de modèles disponibles.
-* Journaux et sorties dans `C:\Users\USERNAME\AppData\Local\CloudCompare\TreeAIBox\`.
+* **`model_zoo.json`** liste les noms des modèles SegFormer ; les modèles basés sur SAM 2.1 sont les fichiers de réglages de `sam3d/`.
+* Un modèle a un seul nom : son fichier de réglages, son fichier de poids sur la [release v1.0](https://github.com/NRCan/TreeAIBox/releases/tag/v1.0) et son fichier de poids sur le disque s'appellent tous `<nom>` plus une extension.
+* Poids des modèles, journaux et sorties dans `C:\Users\USERNAME\AppData\Local\CloudCompare\TreeAIBox\`. Définissez la variable d'environnement `TREEAIBOX_MODELS` pour garder les poids dans un autre dossier.
 
 Le tableau ci-dessous résume la résolution voxel et la mémoire GPU utilisée par les modèles IA actuels, classés par type de capteur, tâche, composant et scène :
 

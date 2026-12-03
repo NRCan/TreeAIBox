@@ -34,19 +34,25 @@ SAM 2.1 image encoder (Hiera base+) extended to 3-D, working on blocks of
 
 | Model | Step | Sensor | Voxel (m) | Works on | Validation score |
 |---|---|---|---|---|---|
-| `treefilter_als_sam3d_50cm` | treefilter | `als` | 0.5 x 0.5 x 0.8 | all points | mIoU 0.983 |
-| `treefilter_tls_sam3d_8cm` | treefilter | `tls` | 0.08 | all points | mIoU 0.993 |
-| `treefilter_uav_stem_sam3d_15cm` | treefilter | `uav_stem` | 0.15 | all points | mIoU 0.982 |
-| `treefilter_uav_nonstem_sam3d_15cm` | treefilter | `uav_nonstem` | 0.15 | all points | mIoU 0.961 |
-| `stemcls_tls_sam3d_4cm` | stemcls | `tls` | 0.04 | all points | mIoU 0.909 |
-| `stemcls_uav_stem_sam3d_8cm` | stemcls | `uav_stem` | 0.08 x 0.08 x 0.3 | tree points | mIoU 0.960 |
-| `branchcls_tls_sam3d_2.5cm` | branchcls | `tls` | 0.025 | all points (one tree) | mIoU 0.951 |
-| `treeloc_tls_sam3d_10cm` | treeloc | `tls` | 0.1 | stem points | F1 93.4 |
-| `treeloc_uav_stem_sam3d_10cm` | treeloc | `uav_stem` | 0.1 | stem points | F1 96.3 |
-| `treeloc_uav_nonstem_sam3d_10cm` | treeloc | `uav_nonstem` | 0.1 x 0.1 x 0.2 | tree points | F1 90.3 |
-| `crownoff_tls_sam3d_15cm` | crownoff | `tls` | 0.15 x 0.15 x 0.3 | tree points | mIoU 0.966 |
-| `crownoff_uav_stem_sam3d_15cm` | crownoff | `uav_stem` | 0.15 x 0.15 x 0.3 | tree points | mIoU 0.934 |
-| `treeoff_uav_nonstem_sam3d_10cm` | treeoff | `uav_nonstem` | 0.1 x 0.1 x 0.2 | tree points | mIoU 0.955 |
+| `treefiltering_als_sam2_3D_128_50cm_GPU3GB` | treefilter | `als` | 0.5 x 0.5 x 0.8 | all points | mIoU 0.983 |
+| `treefiltering_tls_sam2_3D_128_8cm_GPU1GB` | treefilter | `tls` | 0.08 | all points | mIoU 0.993 |
+| `treefiltering_uav_sam2_3D_128_15cm_GPU3GB` | treefilter | `uav_stem` | 0.15 | all points | mIoU 0.982 |
+| `treefiltering_als_sam2_3D_128_15cm_GPU3GB` | treefilter | `uav_nonstem` | 0.15 | all points | mIoU 0.961 |
+| `treeisonet_tls_boreal_stemcls_sam2_3D_128_4cm_GPU3GB` | stemcls | `tls` | 0.04 | all points | mIoU 0.909 |
+| `treeisonet_uav_mixedwood_stemcls_sam2_3D_128_8cm_GPU3GB` | stemcls | `uav_stem` | 0.08 x 0.08 x 0.3 | tree points | mIoU 0.960 |
+| `woodcls_branch_tls_sam2_3D_128_2.5cm_GPU3GB` | branchcls | `tls` | 0.025 | all points (one tree) | mIoU 0.951 |
+| `treeisonet_tls_boreal_treeloc_sam2_3D_128_10cm_GPU3GB` | treeloc | `tls` | 0.1 | stem points | F1 93.4 |
+| `treeisonet_uav_mixedwood_treeloc_sam2_3D_128_10cm_GPU3GB` | treeloc | `uav_stem` | 0.1 | stem points | F1 96.3 |
+| `treeisonet_als_reclamation_treeloc_sam2_3D_128_10cm_GPU3GB` | treeloc | `uav_nonstem` | 0.1 x 0.1 x 0.2 | tree points | F1 90.3 |
+| `treeisonet_tls_boreal_crownoff_sam2_3D_128_15cm_GPU3GB` | crownoff | `tls` | 0.15 x 0.15 x 0.3 | tree points | mIoU 0.966 |
+| `treeisonet_uav_mixedwood_crownoff_sam2_3D_128_15cm_GPU3GB` | crownoff | `uav_stem` | 0.15 x 0.15 x 0.3 | tree points | mIoU 0.934 |
+| `treeisonet_als_reclamation_treeoff_sam2_3D_128_10cm_GPU3GB` | treeoff | `uav_nonstem` | 0.1 x 0.1 x 0.2 | tree points | mIoU 0.955 |
+
+The names follow the pattern of the plugin's earlier models, with `sam2_3D` in
+place of `esegformer3D`: module, sensor, (scene, step,) network, voxels per
+block side, voxel size, and the GPU memory the model needs. The three
+`uav_nonstem` models carry `als` in their name, as the plugin's earlier models
+for data without visible stems do; the window lists them under the ALS sensor.
 
 Sensors: `als` airborne; `tls` terrestrial; `uav_stem` drone data in which
 stems are visible; `uav_nonstem` drone (or dense airborne) data in which they
@@ -59,9 +65,16 @@ depends on those steps.
 
 ### Weights
 
-Each model needs its weight file `<model>.pth` (about 286 MB) in the weights
-folder. `treeaibox models` prints that folder and says which files are present.
-Another folder can be given with `--models-dir`.
+Each model has a weight file `<model>.pth` (about 286 MB) on the
+[v1.0 release](https://github.com/NRCan/TreeAIBox/releases/tag/v1.0). The file
+has the model's name everywhere: on the release, on disk, and in the code.
+
+The command downloads a model's weights the first time the model is used, into
+the folder the CloudCompare plugin uses, so a file downloaded by either is
+there for both. `treeaibox models` prints that folder and says which files are
+present. To keep the weights somewhere else, pass `--models-dir <folder>` to a
+command, or set the environment variable `TREEAIBOX_MODELS` to the folder; the
+variable also applies to the plugin window.
 
 ## Test every model
 
@@ -72,7 +85,8 @@ treeaibox test
 ```
 
 This runs every model on the clips in `examples/data` and writes the results
-to `examples/output`. On a GPU it takes about a minute. Expected output:
+to `examples/output`. The first run downloads the 13 weight files (3.7 GB);
+after that it takes about a minute on a GPU. Expected output:
 
 ```
 file                   step              result
@@ -192,9 +206,31 @@ instead of taking the sensor's default, `--models-dir`, `--cpu`.
 | `uav_stem_plot.laz` | drone, 12 m x 12 m of mixedwood with visible stems | 673,956 | 2.1 MB |
 | `uav_nonstem_plot.laz` | drone, 15 m x 15 m of a reclamation site | 187,633 | 1.0 MB |
 
+## The same models in CloudCompare
+
+The plugin window lists these models first in each model dropdown, ahead of
+the earlier SegFormer models, and runs them through the same code as the
+command. Select the cloud, choose the model, press **Download** once, then
+**Apply**:
+
+| Sensor in the window | Steps |
+|---|---|
+| TLS, UAV (stem explicit) | TreeFiltering tab, then TreeisoNet: 1. StemCls, 2. TreeLoc, 4. CrownOff3D |
+| ALS (stem invisible) | TreeFiltering tab, then TreeisoNet: 2. TreeLoc, 3. TreeOff |
+| one TLS tree | WoodCls tab, Branch |
+
+The results are the scalar fields of the table above; the tree locations are
+a child cloud named `<cloud>_loc`. A step that needs the result of an earlier
+one says which is missing.
+
+CloudCompare holds coordinates as 32-bit numbers, the command reads them as
+64-bit. A point lying exactly on a voxel boundary can therefore fall on the
+other side, so the window and the command differ in a small share of the
+points. On the example clips: 0.01 % to 0.6 % of the class labels, up to
+1.4 % of the tree ids, and one of the 56 tree locations of `uav_nonstem_plot`.
+
 ## What is not in the command yet
 
 - The other steps of the plugin: DTM, stem and crown clustering by shortest
   path, tree statistics, QSM, and the urban filter.
-- The earlier SegFormer models. The plugin window still uses those; the models
-  on this page are not in the window yet.
+- The earlier SegFormer models; they run from the plugin window only.
