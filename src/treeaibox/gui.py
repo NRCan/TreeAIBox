@@ -220,8 +220,9 @@ class WebInterface(QObject):
         found = [c for c in children if type(c).__name__ == 'ccPointCloud' and "_loc" in c.getName()]
         return np.array(found[-1].points()) if found else None
 
-    def showBranches(self, pc, branches, obj_path):
-        """Add the centre lines of the stem and branches as polylines, and load the tree's mesh."""
+    def showBranches(self, pc, branches, stems, obj_path):
+        """Add the centre lines of the stems (the first `stems` of `branches`, one per tree) and of the branches as
+        polylines, and load the trees' mesh."""
         wrapper = pycc.ccHObject(f"{pc.getName()}_branch_medial")
         for i, branch in enumerate(branches):
             medial = pycc.ccPointCloud(f"{pc.getName()}_branch_medial")
@@ -230,7 +231,7 @@ class WebInterface(QObject):
             polyline = pycc.ccPolyline(medial)
             polyline.setClosed(False)
             polyline.addPointIndex(0, medial.size())
-            polyline.setName("Stem" if i == 0 else f"Branch_{i}")
+            polyline.setName(("Stem" if stems == 1 else f"Stem_{i + 1}") if i < stems else f"Branch_{i - stems + 1}")
             wrapper.addChild(polyline)
             CC.addToDB(polyline)        # hands the polyline over to CloudCompare; without it CloudCompare crashes
         CC.addToDB(wrapper)
@@ -291,7 +292,7 @@ class WebInterface(QObject):
             if "dtm" in result:
                 self.addChildCloud(pc, "_dtm", result["dtm"])
             if "branches" in result:
-                self.showBranches(pc, result["branches"], result["files"][0])
+                self.showBranches(pc, result["branches"], result["stems"], result["files"][0])
 
             self.progressUpdated.emit(100)
             notice = f"{title} processing completed for {pc.getName()}"
@@ -368,12 +369,11 @@ class WebInterface(QObject):
         return self.runStep("Initial segmentation", lambda pc: partial(
             steps.qsm_segments, stem_k=stem_k, stem_strength=stem_strength, branch_k=branch_k, branch_strength=branch_strength))
 
-    @Slot(float, float, result=bool)
-    def applyQSM(self, gap_connectivity, max_gap):
+    @Slot(result=bool)
+    def applyQSM(self):
         return self.runStep("QSM", lambda pc: partial(
             steps.qsm, obj_path=os.path.join(self.log_local_path, f"{pc.getName()}_woodobj.obj"),
-            xml_path=os.path.join(self.log_local_path, f"{pc.getName()}_wood.xml"),
-            gap_connectivity=gap_connectivity, max_gap=max_gap))
+            xml_path=os.path.join(self.log_local_path, f"{pc.getName()}_wood.xml")))
 
     @Slot(str, result=bool)
     def copyToClipboard(self, text):
@@ -1548,15 +1548,8 @@ class TreeAIBoxNative(QMainWindow):
         lay.addWidget(seg)
 
         skel = CollapsibleGroup("Skeletonization", expanded=True)
-        kg = QGridLayout()
-        self.qsm_gap_conn = _dspin(0.03, 0, 10, 0.01, 2, 70)
-        self.qsm_max_gap = _dspin(0.4, 0, 10, 0.1, 2, 70)
-        kg.addWidget(QLabel("Gap defining connectivity (m)"), 0, 0); kg.addWidget(self.qsm_gap_conn, 0, 1)
-        kg.addWidget(QLabel("Max gap cutoff (m)"), 0, 2); kg.addWidget(self.qsm_max_gap, 0, 3)
-        skel.addLayout(kg)
         skel_btn = QPushButton("Skeletonization and Export"); skel_btn.setObjectName("applyBtn")
-        skel_btn.clicked.connect(lambda: self.backend.applyQSM(
-            self.qsm_gap_conn.value(), self.qsm_max_gap.value()))
+        skel_btn.clicked.connect(lambda: self.backend.applyQSM())
         skel.addWidget(skel_btn)
         out_btn = QPushButton("Open output path (tree structure as xml)")
         out_btn.setObjectName("applyBtn")

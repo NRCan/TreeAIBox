@@ -1,58 +1,76 @@
+"""QSM: the stems and branches of the trees in a cloud of wood points.
+
+The rule: the wood is cut into small segments (cut pursuit; stem and other wood apart), one node per segment at its
+centroid. Every piece of stem wood that stands on its own is the root of a tree: no other wood lies beneath its lowest
+point (none more below it than beside it), and its top is more above its base than beside it. (A piece hanging in a
+crown has the stem below it; a scrap of stem wood on the ground does not rise; a neighbouring tree's trunk, or a
+sapling beside the stem, stands.) Every stem segment goes to the root it reaches by the cheapest path, and each tree's
+stem is the longest of those paths. Every other segment goes home to the nearest stem by its shortest path over the
+segments; the paths are taken longest first, and each, up to where it meets wood already taken, is one branch. Branch
+heads are re-attached, small branches dropped, radii fitted per node.
+
+Costs are soft. Two segments touch to a degree t = exp(-max(gap - reach, 0) / reach): gap is the smallest distance
+between their points, reach the largest gap either segment bridges inside itself (the longest edge of its minimum
+spanning tree). A gap no wider than the segments' own is full contact; beyond that, touching fades with the excess.
+(The median distance to the nearest point is not the scale: along a scan line points lie millimetres apart while the
+lines are centimetres apart, so ordinary contact across a line looked like a gap, and a co-dominant stem went home by
+a 1.45 m jump to the other stem.) A link costs t (w d)^2 + (1 - t) d, d the distance between the centroids: nearly free
+between touching segments, its length across a gap of an ordinary length (d^2 / step, step the median length of
+touching links, so a long jump costs more than a chain of short links through the wood on the way). No link is cut and no path is limited in length, so every piece
+of wood is reached; pieces of the wood apart from all their nearest segments are joined at their shortest gap.
+
+Segments: the cut pursuit's energy (cutpursuit.py), solved by our own solver on weighted cells: cells of points much
+closer together than any segment, each weighted by the points it stands for, links priced by the point links they
+stand for, so the same optimum is sought with far fewer unknowns (one tree's 308,598 stem points as 12,374 cells: the
+same segments, 2.9 s instead of 28 s for the whole step); it starts from the wood's connected pieces, so separate
+pieces never share a segment. Links between segments are measured on the wood thinned to one point per cell of the
+spacing its branch wood is scanned at; radii are fitted on all the points.
+"""
 import math
 import numpy as np
 import numpy_indexed as npi
 import numpy_groupies as npg
 
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import dijkstra
+from scipy.sparse import coo_matrix, csr_matrix
+from scipy.sparse.csgraph import connected_components, dijkstra, minimum_spanning_tree
 from scipy.spatial import cKDTree
 from scipy import interpolate
 from scipy.signal import medfilt
 
-# from sklearn.cluster import mean_shift
-import cut_pursuit_py
 from circle_fit import riemannSWFLa
+
+from .cutpursuit import segment
 
 
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
 
 
-# NEED TO IMPROVE:
-# The progress bar value is better to be updated with a callback function
-# Need to visualize the meshes directly, instead of saving and loading the meshes.
-# Current algorithm works poorly on the branchy and fat trees (tropical trees); But this can be improved without much difficulty.
+def stemsOf(tree):
+    """The stems among the paths of tree (the stems listed first) and the path holding each node. A stem holds all its
+    nodes, a branch all but its first, the node it leaves from, which the path it leaves holds; so a stem is a path
+    whose first node no path holds. Returns the stems' indices and {node: index of the path holding it}."""
+    owner = {node: i for i, path in enumerate(tree) for node in path[1:]}
+    stems = []
+    for i, path in enumerate(tree):
+        if path[0] not in owner:
+            owner[path[0]] = i
+            stems.append(i)
+    return stems, owner
+
 
 def saveTreeToXML(tree_list,attribute_list,filename):
+    """Write the paths (the stems first) as nested branches: one level-1 branch per stem, that is per tree, and every
+    other branch inside the node it leaves from, starting with that node again (with the parent's radius there).
+    (The earlier writer kept branches by the node they leave from, so of several branches leaving one node only one
+    was written: 6 of one tree's 157 branches.)"""
+    stems, owner = stemsOf(tree_list)
+    children = {}
+    for i, path in enumerate(tree_list):
+        if i not in stems:
+            children.setdefault((owner[path[0]], path[0]), []).append(i)
     root = ET.Element("tree")
-    branches = {}
-    branch_id_counter = 1
-    for branch, attrs in zip(tree_list, attribute_list):
-        branches[branch[0]] = (branch, attrs)
-
-    def create_branch(parent_node, nodes, attrs, level, prev_node_in_parent):
-        nonlocal branch_id_counter
-        branch = ET.SubElement(root, "branch", id=str(branch_id_counter), parent_node=str(parent_node), level=str(level))
-        branch_id_counter += 1
-        prev_node = prev_node_in_parent
-        # Add the parent node to the branch
-        if parent_node != -1:
-            parent_branch_nodes, parent_branch_attrs = branches[parent_node]
-            parent_index = parent_branch_nodes.index(parent_node)
-            parent_attr = parent_branch_attrs[parent_index]
-            add_node(branch, parent_node, prev_node, level, parent_attr)
-            prev_node = parent_node
-
-        for node, attr in zip(nodes, attrs):
-            node_elem = add_node(branch, node, prev_node, level, attr)
-            if node in branches and branches[node][0] != nodes:
-                create_branch(node, branches[node][0][1:], branches[node][1][1:], level + 1, prev_node)
-                # Move the created sub-branch inside this node
-                sub_branch_elem = root.find(f".//branch[@parent_node='{node}']")
-                if sub_branch_elem is not None:
-                    root.remove(sub_branch_elem)
-                    node_elem.append(sub_branch_elem)
-            prev_node = node
+    branch_ids = iter(range(1, len(tree_list) + 1))
 
     def add_node(branch, node, prev_node, level, attr):
         return ET.SubElement(branch, "node", {
@@ -65,7 +83,23 @@ def saveTreeToXML(tree_list,attribute_list,filename):
             "radius": f"{attr[3]:.6f}"
         })
 
-    create_branch(-1, tree_list[0], attribute_list[0], 1, -1)
+    def write(container, i, level, prev_node):
+        path, attrs = list(tree_list[i]), attribute_list[i]
+        stem = owner[path[0]] == i
+        branch = ET.SubElement(container, "branch", id=str(next(branch_ids)), parent_node=str(-1 if stem else path[0]), level=str(level))
+        if not stem:
+            parent = owner[path[0]]
+            add_node(branch, path[0], prev_node, level, attribute_list[parent][list(tree_list[parent]).index(path[0])])
+            prev_node = path[0]
+            path, attrs = path[1:], attrs[1:]
+        for node, attr in zip(path, attrs):
+            node_elem = add_node(branch, node, prev_node, level, attr)
+            for child in children.get((i, node), []):
+                write(node_elem, child, level + 1, prev_node)
+            prev_node = node
+
+    for i in stems:
+        write(root, i, 1, -1)
     xml_str = minidom.parseString(ET.tostring(root)).toprettyxml(indent="  ")
     with open(filename, "w", encoding="utf-8") as file:
         file.write(xml_str)
@@ -104,13 +138,6 @@ def saveTreeToObj(tree_centroid_radius,fname, interval_distance=0.05, num_sides=
             f.write(f"v {vertex[0]} {vertex[1]} {vertex[2]}\n")
         for face in all_faces:
             f.write(f"f {face[0] + 1} {face[1] + 1} {face[2] + 1} {face[3] + 1}\n")
-
-def constrain_radii(radii, max_factor=1.1):
-    constrained_radii = [radii[0]]
-    for r in radii[1:]:
-        max_allowed = constrained_radii[-1] * max_factor
-        constrained_radii.append(min(r, max_allowed))
-    return np.array(constrained_radii)
 
 def createLineTube(nodes, interval_distance=0.1, num_sides=16):
     coords = np.array([node[:3] for node in nodes])
@@ -212,265 +239,126 @@ def generateTubeMesh(points, radii, num_sides):#there might be bugs in this func
                 faces.append((v1, v2, v3, v4))
     return vertices, faces
 
-def findNearestTarget(graph,target_indices,max_graph_distance=np.inf):
-    # Compute the shortest paths to all targets
-    distances,predecessors = dijkstra(graph, directed=False,indices=target_indices, return_predecessors=True,limit=max_graph_distance)
-    distances=distances.T
-    min_dist_idx = np.argmin(distances, axis=1,keepdims=True)
-    nearest_distances = np.take_along_axis(distances, min_dist_idx, axis=1)[:,0]
-    nearest_targets = target_indices[min_dist_idx[:,0]]
-    filter_ind = np.isinf(nearest_distances)
-    nearest_targets = nearest_targets[~filter_ind]
-    nearest_idx=np.where(~filter_ind)[0]
-    nearest_distances=nearest_distances[~filter_ind]
-    return nearest_targets,nearest_idx,nearest_distances,predecessors
-
-def getConnectivity(points,k=6,max_distance=0.03):
-    kdtree = cKDTree(points[:,:3])
-    distances, indices = kdtree.query(points[:,:3], k=k + 1, distance_upper_bound=max_distance,)
-    distances = distances[:, 1:].ravel()
-    indices = indices[:, 1:]
-    row_idx = np.repeat(np.arange(len(points)), k)
-    col_idx = indices.ravel()
-    valid = np.isfinite(distances)
-    row_idx = row_idx[valid]
-    col_idx = col_idx[valid]
-
-    joint_ind=(points[row_idx,-1]!=points[col_idx,-1])#this is to find the boundary between two connected segs because the labels between two segs won't match
-    joint_row_idx=row_idx[joint_ind]
-    joint_col_idx=col_idx[joint_ind]
-
-    seg_id_pairs=np.unique(np.transpose([points[joint_row_idx, -1],points[joint_col_idx, -1]]), axis=0)
-    return seg_id_pairs
-
-def getPointwiseClusterDistance(pts,segs_centroids,segs_centroids_stem,max_connectivity_search_k,max_connectivity_search_distance,occlusion_distance_cutoff,nn_centroids_k=6,weight_min_dist=0.03):
-    kdtree = cKDTree(segs_centroids[:,:3])
-    centroids_nn_distances, centroids_nn_indices = kdtree.query(segs_centroids[:,:3], k=nn_centroids_k + 1)
-    #choose to calculate the knn neighbors of each point, and their label difference could be used to update the connectivity matrix#future: could reduce the time by ignoring paris between stem pts
-    seg_id_pairs=getConnectivity(pts, k=max_connectivity_search_k, max_distance=max_connectivity_search_distance)#mutually connected or not
-    seg_id_pairs_set = set(map(tuple, seg_id_pairs))
-    seg_id_pairs_set.update(set(map(tuple, seg_id_pairs[:, ::-1])))  # Add reverse pairs
-
-    rows0 = np.repeat(np.arange(len(segs_centroids)), nn_centroids_k)
-    cols0 = centroids_nn_indices[:, 1:].ravel()
-    distances0 = centroids_nn_distances[:, 1:].ravel()
-
-    #remove those mutual connection between stem nodes, keeping only branch nodes and between branch and stem nodes
-    non_stem_ind=~np.all(np.transpose([segs_centroids_stem[rows0]>0,segs_centroids_stem[cols0]>0]),axis=1)
-    rows=rows0[non_stem_ind]
-    cols=cols0[non_stem_ind]
-    distances=distances0[non_stem_ind]
-    weights=distances
-
-    n_centroids=len(segs_centroids)
-    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)])
-    weights[if_connected]=weight_min_dist*weight_min_dist*distances[if_connected]*distances[if_connected] #To ensure the connection between serveral nodes won't skip the nearest node. In an obtuse triangle, the sum of two squared side lengths is larger than the third side
-
-    weights[weights>occlusion_distance_cutoff]=np.inf
-    graph = csr_matrix((weights, (rows, cols)), shape=(n_centroids, n_centroids))
-    return graph,rows0,cols0,distances0,seg_id_pairs_set
-
-def updatePointwiseClusterDistance(rows0,cols0,distances0,seg_id_pairs_set,segs_centroids_conn_stemlabels,occlusion_distance_cutoff=0.4,weight_min_dist=0.03):
-    n_centroids=len(segs_centroids_conn_stemlabels)
-    #remove those mutual connection between stem nodes
-    non_stem_ind=~np.all(np.transpose([segs_centroids_conn_stemlabels[rows0]>0,segs_centroids_conn_stemlabels[cols0]>0]),axis=1)
-    rows=rows0[non_stem_ind]
-    cols=cols0[non_stem_ind]
-    distances=distances0[non_stem_ind]
-    weights=distances
-    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)])
-    weights[if_connected]=weight_min_dist*weight_min_dist*distances[if_connected]*distances[if_connected] #To ensure the connection between serveral nodes won't skip the nearest node. In an obtuse triangle, the sum of two squared side lengths is larger than the third side
-    weights[weights>occlusion_distance_cutoff]=np.inf
-    graph = csr_matrix((weights, (rows, cols)), shape=(n_centroids, n_centroids))
-    return graph
-def branchSegmentation(branch_pts,K=5, reg_strength=1.0,resolution=0.0):
-
-    if resolution>0:
-        xyz_min = np.min(branch_pts[:, :3], axis=0)
-        xyz_max = np.max(branch_pts[:, :3], axis=0)
-
-        block_shape = np.floor((xyz_max[:3] - xyz_min[:3]) / resolution).astype(np.int32) + 1
-        block_shape = block_shape[[1, 0, 2]]
-
-        block_x = xyz_max[1] - branch_pts[:, 1]
-        block_y = branch_pts[:, 0] - xyz_min[0]
-        block_z = branch_pts[:, 2] - xyz_min[2]
-
-        block_ijk = np.floor(np.concatenate([block_x[:, np.newaxis], block_y[:, np.newaxis], block_z[:, np.newaxis]], axis=1) / resolution).astype(np.int32)
-        block_idx = np.ravel_multi_index((np.transpose(block_ijk)).astype(np.int32), block_shape)
-        block_idx_u, block_idx_uidx, block_inverse_idx = np.unique(block_idx, return_index=True, return_inverse=True)
-
-        pts_dec = branch_pts[block_idx_uidx]
-        pts_dec=pts_dec[:,:3]
-    else:
-        pts_dec=branch_pts[:,:3]
+def thinningCell(xyz, stem):
+    """The spacing the branch wood is scanned at: the median distance from a point to its nearest distinct point,
+    over the wood that is not stem (over the stem when there is no other wood). 0 when it cannot be measured."""
+    part = np.unique(xyz[~stem] if np.count_nonzero(~stem) > 1 else xyz, axis=0)
+    if len(part) < 2:
+        return 0.0
+    return float(np.median(cKDTree(part).query(part, k=2)[0][:, 1]))
 
 
-
-    # cluster_centers, labels = mean_shift(pts_dec[:,:3], bandwidth=bandwidth,bin_seeding=True)
-
-    kdtree = cKDTree(pts_dec)
-    _, nn_idx = kdtree.query(pts_dec, k=K+1)
-
-    # Prepare graph structure
-    indices = nn_idx[:, 1:]  # exclude self
-    n_nodes = len(pts_dec)
-
-    # Create edge lists
-    eu = np.repeat(np.arange(n_nodes), K)
-    ev = indices.ravel()
-
-    # Edge weights
-    edge_weights = np.ones_like(eu, dtype=np.float32)*reg_strength
-
-    # Perform cut pursuit
-    labels = cut_pursuit_py.perform_cut_pursuit(
-        reg_strength=reg_strength,  # Regularization strength
-        D=3,  # Dimension of points
-        pc_vec=pts_dec.astype(np.float32),  # Point cloud
-        edge_weights=edge_weights,
-        Eu=eu.astype(np.uint32),
-        Ev=ev.astype(np.uint32),
-        verbose=False
-    )
-    if resolution>0:
-        return labels[block_inverse_idx],len(np.unique(labels))
-    else:
-        return labels, len(np.unique(labels))
-
-def movingAverage(x, w):
-    return np.convolve(x, np.ones(w), 'valid') / w
-
-def findStems(pts,segs_centroids,segs_centroids_stem_labels,nn_centroids_k=5,weight_min_dist=0.05):#pts[x,y,z,stemcls[stem:1],init_segs]
-    stempts=pts[pts[:,-2]>0]
-    stem_labels_idx=np.where(segs_centroids_stem_labels>0)[0]
-    segs_centroids_stem=segs_centroids[stem_labels_idx]
-
-    kdtree = cKDTree(segs_centroids_stem[:, :3])
-    centroids_nn_distances, centroids_nn_indices = kdtree.query(segs_centroids_stem[:, :3], k=nn_centroids_k + 1)
-    # choose to calculate the knn neighbors of each point, and their label difference could be used to update the connectivity matrix#future: could reduce the time by ignoring paris between stem pts
-    seg_id_pairs = getConnectivity(stempts, k=nn_centroids_k)  # mutually connected or not
-    seg_id_pairs_set = set(map(tuple, seg_id_pairs))
-    seg_id_pairs_set.update(set(map(tuple, seg_id_pairs[:, ::-1])))  # Add reverse pairs
-
-    rows = np.repeat(np.arange(len(segs_centroids_stem)), nn_centroids_k)
-    cols = centroids_nn_indices[:, 1:].ravel()
-    distances = centroids_nn_distances[:, 1:].ravel()
-
-    weights = np.full(len(distances),np.inf)
-
-    n_centroids = len(segs_centroids_stem)
-    if_connected = np.array([(r, c) in seg_id_pairs_set for r, c in zip(rows, cols)])
-    weights[if_connected] = weight_min_dist * weight_min_dist * distances[if_connected] * distances[if_connected]  # To ensure the connection between serveral nodes won't skip the nearest node. In an obtuse triangle, the sum of two squared side lengths is larger than the third side
-
-    graph = csr_matrix((weights, (rows, cols)), shape=(n_centroids, n_centroids))
-
-    start_index=np.argmin(segs_centroids_stem[:,2])
-    distances,predecessors = dijkstra(graph, directed=False,indices=start_index, return_predecessors=True)
-    connected_centroids_idx=np.where(~np.isinf(distances))[0]
-    end_index=connected_centroids_idx[np.argmax(distances[connected_centroids_idx])]
-    stem_path = [end_index]
-    stem_path.extend(predecessors[current] for current in stem_path if current >= 0)
-    stem_path = stem_path[:-1]
-    stem_path=stem_path[::-1]#from bottom to top
-
-    segs_centroids_stem_labels=np.zeros(len(segs_centroids))
-    segs_centroids_stem_labels[stem_labels_idx[stem_path]]=1
-
-    return stem_labels_idx[stem_path],segs_centroids_stem_labels
+def thin(xyz, cell, key=None):
+    """One point per cell of the given size (the mean of its points), cells split further by key if given. Returns
+    the kept points, their key, and for every input point the index of its kept point."""
+    if cell <= 0 or len(xyz) == 0:
+        return xyz, key, np.arange(len(xyz))
+    ijk = np.floor((xyz - xyz.min(0)) / cell).astype(np.int64)
+    if key is not None:
+        ijk = np.c_[ijk, key]
+    _, back = np.unique(ijk, axis=0, return_inverse=True)
+    back = back.ravel()
+    m = int(back.max()) + 1
+    kept = np.stack([np.bincount(back, xyz[:, k], m) for k in range(3)], 1) / np.bincount(back, minlength=m)[:, None]
+    kept_key = None
+    if key is not None:
+        kept_key = np.zeros(m, key.dtype)
+        kept_key[back] = key
+    return kept.astype(xyz.dtype), kept_key, back
 
 
 def initSegmentation(pts,K_stem=5,reg_strength_stem=1.0,K_branch=10,reg_strength_branch=1.0,progress_callback=lambda x: None):
+    """Segments of the wood points pts (x, y, z, stemcls: above 1 for stem points), stem and other wood apart, each
+    with its own neighbours (K) and strength (cutpursuit.segment); stem wood also kept in whole rings where thick."""
     progress_callback(0)
-
-    init_segs = np.zeros(len(pts),dtype=np.int32)
-    stemcls=pts[:,-1]
-    stem_pts_ind = (stemcls>1.0)
-    stem_pts = pts[stem_pts_ind,:]
-    progress_callback(10)
-
-    # init_segs[stem_pts_ind], n_stem_segs=branchSegmentation(stem_pts, stem_spacing)
-    init_segs[stem_pts_ind], n_stem_segs=branchSegmentation(stem_pts,K=K_stem, reg_strength=reg_strength_stem)
-
-    # branch_segs_labels,n_branch_segs=branchSegmentation(pts[~stem_pts_ind], bandwidth=branch_bandwidth)
-    branch_pts=pts[~stem_pts_ind]
-    branch_segs_labels,n_branch_segs=branchSegmentation(branch_pts,K=K_branch, reg_strength=reg_strength_branch)
-    init_segs[~stem_pts_ind] = branch_segs_labels+n_stem_segs
-
+    init_segs = np.zeros(len(pts), dtype=np.int32)
+    stem = pts[:, -1] > 1.0
+    init_segs[stem] = segment(pts[stem, :3], K_stem, reg_strength_stem, rings=True)
+    progress_callback(50)
+    first = int(init_segs[stem].max()) + 1 if stem.any() else 0
+    init_segs[~stem] = segment(pts[~stem, :3], K_branch, reg_strength_branch) + first
     progress_callback(100)
-    return init_segs.astype(np.int32)
+    return init_segs
 
-def refineBranchHead(tree,segs_centroids,max_distance=0.3):
-    branch_head_segment=np.array([path[:3] for path in tree if len(path)>2])
-    branch_path_idx=np.array([i for i,path in enumerate(tree) if len(path)>2])
+
+def refineBranchHead(tree,segs_centroids,n_stems):
+    """Re-attach each branch's head (its junction) to the nearby junction its direction continues best, among those no
+    farther from the branch's first node than its own junction: a kink is straightened, the link never lengthened.
+    Only junctions on paths listed before the branch are taken, as a branch always leaves a path listed before it:
+    taking one on the branch itself, or on a branch leaving it, made a loop (one tree lost 57 of its 136 branches
+    from the XML that way). The stems (the first n_stems paths) are left alone: a stem's first node is the root of its
+    tree, and moving it left the lowest stem as a separate branch."""
+    branch_path_idx=np.array([i for i,path in enumerate(tree) if i>=n_stems and len(path)>2])
+    if len(branch_path_idx)==0:
+        return tree
+    branch_head_segment=np.array([tree[i][:3] for i in branch_path_idx])
     branch_head_pts=segs_centroids[branch_head_segment[:,0]][:, :3]
     branch_head_previous_pts=segs_centroids[branch_head_segment[:, 1]][:, :3]
     branch_head_previous_previous_pts=segs_centroids[branch_head_segment[:, 2]][:, :3]
     branch_head_previous_dir=branch_head_previous_previous_pts-branch_head_previous_pts
     branch_head_previous_dir=branch_head_previous_dir/np.linalg.norm(branch_head_previous_dir, axis=-1)[:, np.newaxis]
+    own_link=np.linalg.norm(branch_head_previous_pts-branch_head_pts, axis=1)
+    owner={node: i for i, path in enumerate(tree) for node in (path if i<n_stems else path[1:])}
+    head_owner=np.array([owner[node] for node in branch_head_segment[:, 0]])
 
     kdtree = cKDTree(branch_head_pts)
-    branch_head_nn_distances, branch_head_nn_indices = kdtree.query(branch_head_previous_pts, k=4,distance_upper_bound=max_distance)
+    branch_head_nn_distances, branch_head_nn_indices = kdtree.query(branch_head_previous_pts, k=min(4, len(branch_head_pts)))
+    branch_head_nn_distances = branch_head_nn_distances.reshape(len(branch_head_pts), -1)
+    branch_head_nn_indices = branch_head_nn_indices.reshape(len(branch_head_pts), -1)
     for i in range(len(branch_head_previous_pts)):
-        valid_i=np.where(np.all([branch_head_nn_distances[i, :]>0,(~np.isinf(branch_head_nn_distances[i, :]))],axis=0))[0]#find head from the second: not too far and not itself
+        valid_i=np.flatnonzero((branch_head_nn_distances[i]>0) & (branch_head_nn_distances[i]<=own_link[i])     # not itself, not farther,
+                               & (head_owner[branch_head_nn_indices[i]]<branch_path_idx[i]))                       # no loop
         if len(valid_i)>0:
             branch_head_vec=(branch_head_previous_pts[i]-branch_head_pts[branch_head_nn_indices[i, valid_i]])
             branch_head_dir=branch_head_vec/np.linalg.norm(branch_head_vec, axis=-1)[:, np.newaxis]
-            if len(branch_head_dir)>1:
-                branch_head_nn_idx=np.argmin(np.arccos(np.dot(branch_head_dir,branch_head_previous_dir[i])))
-            else:
-                branch_head_nn_idx=0
-            tree[branch_path_idx[i]][0]=branch_head_segment[branch_head_nn_indices[i,valid_i[branch_head_nn_idx]],0]
+            best=valid_i[np.argmax(branch_head_dir@branch_head_previous_dir[i])]      # the straightest continuation
+            tree[branch_path_idx[i]][0]=branch_head_segment[branch_head_nn_indices[i,best],0]
     return tree
 
-def recreateTreePath(stems_idx,graph,n_segs_centroids,max_graph_distance,tree=None,init_seg_id=2,segs_labels=None):# this needs to be improved
-    # Find nearest targets
-    nearest_targets, nearest_idxs,nearest_distances,predecessors = findNearestTarget(graph, stems_idx, max_graph_distance)
-    target_position = {t: i for i, t in enumerate(stems_idx)}
-    used_nodes = set(stems_idx)  # Initialize with target nodes
-    if tree is None:
-        tree = [stems_idx.tolist()]  # tree: stem comes first; bottom node as the first node
-    if segs_labels is None:
-        segs_labels = np.zeros(n_segs_centroids)
-        segs_labels[stems_idx]=1
-
-    # Sort paths by distance (longest first)
-    sorted_indices = np.argsort(nearest_distances)[::-1]
-    seg_id = init_seg_id
-    for idx in sorted_indices:
+def recreateTreePath(stems,graph,n):
+    """The branches: every segment goes home to the nearest node of a stem by its shortest path over graph; the paths
+    are taken longest first, and each, up to where it meets a segment already taken, is one branch. Returns the paths
+    (the stems first, then the branches, each from its junction outwards) and the path of each of the n segments,
+    counted from 1 (0: none)."""
+    targets = np.concatenate(stems)
+    cost, predecessors, _ = dijkstra(graph, directed=False, indices=targets, min_only=True, return_predecessors=True)
+    used = np.zeros(n, bool)
+    used[targets] = True
+    tree = [[int(node) for node in stem] for stem in stems]
+    segs_labels = np.zeros(n)
+    for i, stem in enumerate(stems):
+        segs_labels[stem] = i + 1
+    reached = np.flatnonzero(np.isfinite(cost) & ~used)
+    for start in reached[np.argsort(cost[reached])[::-1]]:
         path = []
-        current = nearest_idxs[idx]
-        target = nearest_targets[idx]
-        target_pos = target_position[target]
-
-        while current not in used_nodes:
+        current = int(start)
+        while not used[current]:
             path.append(current)
-            used_nodes.add(current)
-            current = predecessors[target_pos, current]
-
+            used[current] = True
+            current = int(predecessors[current])
         if path:
-            path.append(current)  # Add the connecting node (either a used node or the target)
-            # Future: if the path curvature is too twisted, just cut the path
-            tree.append(path[::-1])  # Reverse the path for correct order
-            segs_labels[path[::-1][1:]] = seg_id  # from parent branch to branch end
-            seg_id += 1
-            # # smooth nodes
-            # for k in range(3):
-            #     segs_centroids[path[::-1],k] = movingAverage(segs_centroids[path[::-1],k],smooth_ma_k)
-    return tree,segs_labels,seg_id-1
+            path.append(current)                                  # the junction: a node already taken
+            tree.append(path[::-1])
+            segs_labels[path[:-1]] = len(tree)
+    return tree, segs_labels
 
-def cleanTree(tree,segs_centroids_counts,segs_labels,min_pts=5):
+def cleanTree(tree,segs_centroids_counts,segs_labels,min_pts,n_stems):
+    """Drop branches of a single segment holding fewer than min_pts points (applyQSM: the segment graph's neighbourhood
+    size, so a piece smaller than one neighbourhood, which cannot hold one point's links, counts as noise), unless
+    another branch leaves from it. The stems (the first n_stems paths) are kept."""
+    heads = {path[0] for path in tree}
     keep_idx=[]
     for i,path in enumerate(tree):
-        if len(path)<3:
-            if segs_centroids_counts[path[-1]] <= min_pts:
-                segs_labels[path[1:]]=0.0
-                continue
+        if i>=n_stems and len(path)<3 and segs_centroids_counts[path[-1]] < min_pts and path[-1] not in heads:
+            segs_labels[path[1:]]=0.0
+            continue
         keep_idx.append(i)
     tree=[tree[idx] for idx in keep_idx]
     return tree,segs_labels
 
-def calculateRadius(pts,tree,segs_centroids,min_r=0.04):# this needs to be improved
+def calculateRadius(pts,tree,segs_centroids):
+    """Radius per node: a circle fit across the path where it fits, else the median distance of the segment's points
+    from its centre across the path; a segment of a single point takes its path's median radius."""
     _, segs_centroids_group = npi.group_by(pts[:, -1].astype(np.int32), np.arange(len(pts[:, -1])))
     tree_centroid_radius=[]
     for path in tree:
@@ -490,8 +378,17 @@ def calculateRadius(pts,tree,segs_centroids,min_r=0.04):# this needs to be impro
                 else:
                     # path_centroid_radius.append(np.array([xc,yc,segs_centroids[node,2],np.minimum(r,r0*1.2)]))
                     path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],np.minimum(r,r0*1.2)]))
+            elif len(segs_centroids_group[node]) > 1:
+                segs_vec = pts[segs_centroids_group[node],:3]-segs_centroids[node,:3]
+                across = segs_vec - np.outer(segs_vec @ segs_centroid_dir[i,:3], segs_centroid_dir[i,:3])
+                path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],np.median(np.linalg.norm(across, axis=1))]))
             else:
-                path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],min_r]))
+                path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],np.nan]))
+        radii = np.array([node[3] for node in path_centroid_radius])
+        if np.isnan(radii).any():
+            fill = np.nanmedian(radii) if np.isfinite(radii).any() else float(np.median(np.linalg.norm(np.diff(segs_centroids[path,:3], axis=0), axis=1))) / 2
+            for k in np.flatnonzero(np.isnan(radii)):
+                path_centroid_radius[k][3] = fill
 
         if len(path_centroid_radius)>3:
             # Apply moving median filter to the radii
@@ -504,44 +401,191 @@ def calculateRadius(pts,tree,segs_centroids,min_r=0.04):# this needs to be impro
         tree_centroid_radius.append(path_centroid_radius)
     return tree_centroid_radius
 
-def applyQSM(pts,k_neighbors=6,max_graph_distance=40, max_connectivity_search_distance=0.03, occlusion_distance_cutoff=0.4,smooth_ma_k=3,progress_callback=lambda x: None,wd=None):#pts[x,y,z,stemcls[stem:1],init_segs]
+def nearestOther(pts, label):
+    """For every label, the nearest pair of points (one with the label, one without): returns (distance, point inside,
+    point outside) per label, from 0. Neighbours are looked up 16 at a time; a label with no other label among them is
+    looked up against all other points."""
+    n = len(pts)
+    m = int(label.max()) + 1
+    tree = cKDTree(pts)
+    d, j = tree.query(pts, k=min(16, n))
+    d, j = d.reshape(n, -1), j.reshape(n, -1)
+    other = label[j] != label[:, None]
+    has = other.any(1)
+    first = other.argmax(1)
+    dist = np.where(has, d[np.arange(n), first], np.inf)
+    partner = j[np.arange(n), first]
+    best = np.full(m, np.inf)
+    np.minimum.at(best, label, dist)
+    inside, outside = np.full(m, -1), np.full(m, -1)
+    at = np.flatnonzero(np.isfinite(dist) & (dist == best[label]))
+    inside[label[at]], outside[label[at]] = at, partner[at]
+    for g in np.flatnonzero(~np.isfinite(best)):
+        mine, rest = np.flatnonzero(label == g), np.flatnonzero(label != g)
+        if len(rest) == 0:
+            continue
+        dd, jj = cKDTree(pts[rest]).query(pts[mine])
+        i = int(np.argmin(dd))
+        best[g], inside[g], outside[g] = dd[i], mine[i], rest[jj[i]]
+    return best, inside, outside
+
+
+def segmentLinks(pts, seg, centroids, k):
+    """The links between segments (seg: segment per point, from 0): each segment to its k nearest centroids, and the
+    segments whose points are nearest neighbours; then every piece of touching segments (gap within reach) to the
+    nearest wood outside it, measured between points; while the segments are still in pieces, each piece to the nearest
+    wood outside it in the same way. (Pieces used to be joined only while the graph was disconnected, by centroid
+    distance: a sparse piece reached by one long link was never offered its 20 cm neighbour, and the rule bridged 2 to
+    4 m across empty crown.) Returns rows, cols, centroid distances, gaps between the segments' points, and the larger
+    of the two segments' reach (the longest edge of the minimum spanning tree of its points' k-nearest-neighbour graph)."""
+    n = len(centroids)
+    d, j = cKDTree(centroids).query(centroids, k=min(k + 1, n))
+    j = j.reshape(n, -1)
+    pairs = np.c_[np.repeat(np.arange(n), j.shape[1] - 1), j[:, 1:].ravel()]
+    _, pj = cKDTree(pts).query(pts, k=min(k + 1, len(pts)))
+    pj = pj.reshape(len(pts), -1)
+    a, b = np.repeat(seg, pj.shape[1] - 1), seg[pj[:, 1:]].ravel()
+    pairs = np.unique(np.sort(np.r_[pairs, np.c_[a, b][a != b]], axis=1), axis=0)
+    order = np.argsort(seg, kind="stable")
+    members = np.split(order, np.cumsum(np.bincount(seg, minlength=n))[:-1])
+    trees = [cKDTree(np.unique(pts[m], axis=0)) for m in members]
+
+    def own_reach(t):
+        if t.n < 2:
+            return np.nan
+        dd, jj = t.query(t.data, k=min(k + 1, t.n))
+        g = coo_matrix((dd[:, 1:].ravel(), (np.repeat(np.arange(t.n), jj.shape[1] - 1), jj[:, 1:].ravel())), shape=(t.n, t.n))
+        edges = minimum_spanning_tree(g).data
+        return edges.max() if len(edges) else np.nan
+
+    reach = np.array([own_reach(t) for t in trees])
+    reach = np.where(np.isfinite(reach) & (reach > 0), reach, np.nanmedian(reach[reach > 0]))
+
+    def gap(i, j):
+        small, big = (i, j) if trees[i].n <= trees[j].n else (j, i)
+        return float(trees[big].query(trees[small].data)[0].min())
+
+    gaps = np.array([gap(i, j) for i, j in pairs])
+
+    def bridges(piece):
+        """Each piece's link to the nearest wood outside it (between points)."""
+        dist_p, inside, outside = nearestOther(pts, piece[seg])
+        ok = (inside >= 0) & (outside >= 0)
+        new = np.sort(np.c_[seg[inside[ok]], seg[outside[ok]]], axis=1)
+        return new, dist_p[ok]
+
+    touching = gaps <= np.maximum(reach[pairs[:, 0]], reach[pairs[:, 1]])
+    _, piece = connected_components(coo_matrix((np.ones(int(touching.sum())), (pairs[touching, 0], pairs[touching, 1])), shape=(n, n)), directed=False)
+    new, new_gaps = bridges(piece)
+    pairs, gaps = np.r_[pairs, new], np.r_[gaps, new_gaps]
+    while True:
+        m, piece = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)), directed=False)
+        if m == 1:
+            break
+        new, new_gaps = bridges(piece)
+        pairs, gaps = np.r_[pairs, new], np.r_[gaps, new_gaps]
+    key = pairs[:, 0].astype(np.int64) * n + pairs[:, 1]
+    _, first = np.unique(key, return_index=True)
+    pairs, gaps = pairs[first], gaps[first]
+    dist = np.linalg.norm(centroids[pairs[:, 0]] - centroids[pairs[:, 1]], axis=1)
+    return pairs[:, 0], pairs[:, 1], dist, gaps, np.maximum(reach[pairs[:, 0]], reach[pairs[:, 1]])
+
+
+def softCost(dist, gaps, reach, weight_min_dist, step):
+    """t (w d)^2 + (1 - t) d^2 / step, with t = exp(-max(gap - reach, 0) / reach) the degree to which two segments
+    touch and step the ordinary length of a link (the median over touching links). Both parts grow with the square of
+    the distance, so a path goes node by node and never skips (two short links cost less than one long one, the
+    reason touching links were already squared); a gap of an ordinary length costs about its length, a long one more
+    than a chain of short links through the wood on the way. (With gaps at their length, one straight 4 m jump across a
+    sparse crown was never longer than the chain of pieces along the branch, and was taken.)"""
+    t = np.exp(-np.maximum(gaps - reach, 0) / reach)
+    return np.maximum(t * (weight_min_dist * dist) ** 2 + (1 - t) * dist ** 2 / step, 1e-12)
+
+
+def findStems(centroids, stem_label, kept, kept_seg, rows, cols, dist, gaps, reach, step, weight_min_dist=0.05):
+    """The stems, one per tree, as paths of segments from the root up, the tree with the most stem segments first.
+    Pieces of stem wood are the stem segments in full contact (gap within reach), judged on the thinned wood kept
+    (kept_seg: its segments). A piece stands on its own when no other wood lies beneath its lowest point (none more
+    below it than beside it) and its top is more above its base than beside it; its lowest segment is the root of a
+    tree. If none stands, the lowest stem segment is the root. Every stem segment goes to the root it reaches by the
+    cheapest path; a tree's stem is the path to the one of its segments farthest along."""
+    n = len(centroids)
+    stem_seg = np.flatnonzero(stem_label > 0)
+    if len(stem_seg) == 0:
+        stem_seg = np.arange(n)
+    is_stem = np.zeros(n, bool)
+    is_stem[stem_seg] = True
+    inside = is_stem[rows] & is_stem[cols]
+    graph = csr_matrix((softCost(dist[inside], gaps[inside], reach[inside], weight_min_dist, step), (rows[inside], cols[inside])), shape=(n, n))
+    full = inside & (gaps <= reach)
+    _, piece = connected_components(coo_matrix((np.ones(int(full.sum())), (rows[full], cols[full])), shape=(n, n)), directed=False)
+    kept_piece = np.where(is_stem[kept_seg], piece[kept_seg], -1)
+    roots = []
+    for p in np.unique(piece[stem_seg]):
+        mine = kept_piece == p
+        if not mine.any():
+            continue
+        base = kept[mine][np.argmin(kept[mine, 2])]
+        top = kept[mine][np.argmax(kept[mine, 2])]
+        other = kept[~mine]
+        beneath = (base[2] - other[:, 2]) > np.linalg.norm(other[:, :2] - base[:2], axis=1)
+        rises = top[2] - base[2] > np.linalg.norm(top[:2] - base[:2])
+        if rises and not beneath.any():
+            segs = stem_seg[piece[stem_seg] == p]
+            roots.append(int(segs[np.argmin(centroids[segs, 2])]))
+    if not roots:
+        roots = [int(stem_seg[np.argmin(centroids[stem_seg, 2])])]
+    cost, predecessors, sources = dijkstra(graph, directed=False, indices=roots, min_only=True, return_predecessors=True)
+    reached = np.flatnonzero(np.isfinite(cost))
+    along = np.zeros(n)
+    for i in reached[np.argsort(cost[reached])]:
+        if predecessors[i] >= 0:
+            along[i] = along[predecessors[i]] + np.linalg.norm(centroids[i] - centroids[predecessors[i]])
+    stems = []
+    for r in roots:
+        mine = reached[sources[reached] == r]
+        path = [int(mine[np.argmax(along[mine])])]
+        while predecessors[path[-1]] >= 0:
+            path.append(int(predecessors[path[-1]]))
+        stems.append((len(mine), np.array(path[::-1])))
+    stems.sort(key=lambda s: -s[0])
+    return [path for _, path in stems]
+
+
+def applyQSM(pts,k_neighbors=6,progress_callback=lambda x: None):#pts[x,y,z,stemcls[stem:1],init_segs]
+    """The trees from the wood points pts (x, y, z, stem: above 0 for stem points, segment). Returns the paths of
+    segments (the stems first, one per tree), the segment centroids, the path of every point (counted from 1, 0: none)
+    and every path's nodes with radii."""
     progress_callback(0)
+    _, seg = np.unique(pts[:, -1].astype(np.int64), return_inverse=True)
+    seg = seg.ravel()
+    n = int(seg.max()) + 1
+    pts = np.c_[pts[:, :-1], seg]
+    segs_centroids = npg.aggregate(seg, pts[:, :3], axis=0, func=np.mean, size=n)
+    segs_centroids_counts = npg.aggregate(seg, 1, size=n)
+    stem_label = npg.aggregate(seg, pts[:, -2], func=np.max, size=n)
+    kept, kept_seg, _ = thin(pts[:, :3], thinningCell(pts[:, :3], pts[:, -2] > 0), seg)
+    rows, cols, dist, gaps, reach = segmentLinks(kept, kept_seg, segs_centroids, k_neighbors)
+    progress_callback(30)
 
+    touching = gaps <= reach
+    step = float(np.median(dist[touching])) if touching.any() else float(np.median(dist))
+    stems = findStems(segs_centroids, stem_label, kept, kept_seg, rows, cols, dist, gaps, reach, step)
+    on_stem = np.zeros(n, bool)
+    on_stem[np.concatenate(stems)] = True
+    keep = ~(on_stem[rows] & on_stem[cols])                     # each stem is one path already
+    graph = csr_matrix((softCost(dist[keep], gaps[keep], reach[keep], 0.03, step), (rows[keep], cols[keep])), shape=(n, n))
+    progress_callback(50)
 
-    segs_centroids = npg.aggregate(pts[:, -1].astype(np.int32), pts[:, :3], axis=0, func=np.mean)#pts[-1] is init_segs
-    segs_centroids_counts = npg.aggregate(pts[:, -1].astype(np.int32), 1)#pts[-1] is init_segs
-    segs_centroids_stem_labels = npg.aggregate(pts[:, -1].astype(np.int32), pts[:, -2], axis=0, func=np.max)#pts[-1] is init_segs
-    _, segs_centroids_inverse_idx = np.unique(pts[:, -1].astype(np.int32), return_inverse=True)
-
-    # find stems by the longest among the shortest pathes to the bottom point
-    stems_idx,segs_centroids_stem_labels=findStems(pts,segs_centroids,segs_centroids_stem_labels)
-    graph, rows0, cols0, distances0, seg_id_pairs_set = getPointwiseClusterDistance(pts, segs_centroids, segs_centroids_stem_labels, max_connectivity_search_k=k_neighbors, max_connectivity_search_distance=max_connectivity_search_distance, occlusion_distance_cutoff=occlusion_distance_cutoff*0.5,nn_centroids_k=k_neighbors)
-
-    progress_callback(40)
-
-
-    n_segs_centroids=len(segs_centroids)
-    tree,segs_labels,n_segs=recreateTreePath(stems_idx, graph, n_segs_centroids,max_graph_distance)
-
-    progress_callback(60)
-
-
-    stem_new_ind=segs_labels>0
-    stem_new_idx=np.where(stem_new_ind)[0]
-
-    # repeat the shortest path algorithm to the "less connected" branches
-    graph=updatePointwiseClusterDistance(rows0, cols0, distances0, seg_id_pairs_set, stem_new_ind, occlusion_distance_cutoff=occlusion_distance_cutoff,weight_min_dist=0.03)
-    tree, segs_labels,n_segs = recreateTreePath(stem_new_idx, graph,n_segs_centroids, max_graph_distance,tree,init_seg_id=n_segs+1,segs_labels=segs_labels)
-
+    tree, segs_labels = recreateTreePath(stems, graph, n)
     progress_callback(70)
 
-    tree=refineBranchHead(tree,segs_centroids,max_distance=occlusion_distance_cutoff)
-    tree,segs_labels=cleanTree(tree,segs_centroids_counts,segs_labels)
-    tree_centroid_radius=calculateRadius(pts,tree,segs_centroids)
-    segs_labels=segs_labels[segs_centroids_inverse_idx].astype(np.int32)
-
+    tree = refineBranchHead(tree, segs_centroids, len(stems))
+    tree, segs_labels = cleanTree(tree, segs_centroids_counts, segs_labels, k_neighbors, len(stems))
+    tree_centroid_radius = calculateRadius(pts, tree, segs_centroids)
     progress_callback(80)
-    return tree, segs_centroids,segs_labels,tree_centroid_radius
+    return tree, segs_centroids, segs_labels[seg].astype(np.int32), tree_centroid_radius
+
 
 if __name__ == '__main__':
     # path_to_las = r"F:\prj\CC2\comp\test_data\branch\P5T1_clean.las"

@@ -11,7 +11,8 @@ percentage. It reads a `Cloud` and returns a dict of what it made:
     "locations"  (K, 3)                tree locations
     "dtm"        (M, 3)                terrain points
     "files"      [path, ...]           files the step wrote
-    "branches"   [(n, 3), ...]         centre line of the stem and of each branch
+    "branches"   [(n, 3), ...]         centre line of each stem, then of each branch
+    "stems"      int                   how many of "branches" are stems, one per tree
 
 Per-point fields: in treefilter, stemcls and branchcls 1 = other and 2 = the
 class (a step selects the class with "> 1"); stemoff, itc and treeoff are tree
@@ -279,10 +280,11 @@ def qsm_segments(cloud, stem_k=20, stem_strength=1.0, branch_k=4, branch_strengt
     return {"fields": {"init_segs": _on_cloud(found, wood, len(xyz))}}
 
 
-def qsm(cloud, obj_path, xml_path, origin=None, gap_connectivity=0.03, max_gap=0.4, progress=_quiet):
-    """QSM step 2: join the segments into a stem and branches, fit their radii, and
-    write the tree as a mesh (`obj_path`) and as a branch hierarchy (`xml_path`).
-    `origin` is added to the coordinates written, for a cloud held in local coordinates."""
+def qsm(cloud, obj_path, xml_path, origin=None, progress=_quiet):
+    """QSM step 2: join the segments into stems (one per tree standing in the cloud) and
+    branches by shortest paths to the stems, fit their radii, and write the trees as a mesh
+    (`obj_path`) and as a branch hierarchy (`xml_path`, one level-1 branch per tree). `origin` is added to the coordinates written, for a cloud held in local
+    coordinates."""
     from .qsm import applyQSM
     # The routine works in 32-bit numbers: give it coordinates near zero
     corner = np.floor(np.min(cloud.points[:, :3], axis=0))
@@ -291,12 +293,11 @@ def qsm(cloud, obj_path, xml_path, origin=None, gap_connectivity=0.03, max_gap=0
     segments = cloud.need("init_segs").astype(np.float32)
     columns, wood = _wood(cloud, np.concatenate([xyz.astype(np.float32), (stemcls - np.min(stemcls))[:, np.newaxis],
                                                  segments[:, np.newaxis]], axis=1))
-    tree, centroids, found, nodes = applyQSM.applyQSM(columns, max_connectivity_search_distance=gap_connectivity,
-                                                      occlusion_distance_cutoff=max_gap, progress_callback=progress)
+    tree, centroids, found, nodes = applyQSM.applyQSM(columns, progress_callback=progress)
     corner = corner.astype(np.float64)
     shift = corner if origin is None else corner + origin
     nodes = [[np.append(node[:3] + shift, node[3]) for node in path] for path in nodes]    # x y z radius
     applyQSM.saveTreeToObj(nodes, str(obj_path))
     applyQSM.saveTreeToXML(tree, nodes, str(xml_path))
     return {"fields": {"segs": _on_cloud(found, wood, len(xyz))}, "files": [str(obj_path), str(xml_path)],
-            "branches": [centroids[path] + corner for path in tree]}
+            "branches": [centroids[path] + corner for path in tree], "stems": len(applyQSM.stemsOf(tree)[0])}
