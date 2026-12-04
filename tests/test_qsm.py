@@ -1,6 +1,6 @@
 """QSM on small made-up trees: wood beyond a gap is reached, separate pieces of wood are cut into
-segments each on its own, and the segmentation solver finds the energy's obvious optimum and ignores
-duplicate points."""
+segments each on its own, and the segmentation solver finds the energy's obvious optimum, ignores
+duplicate points and keeps a thick trunk in whole rings."""
 import numpy as np
 
 from treeaibox.qsm import applyQSM, cutpursuit
@@ -81,3 +81,16 @@ def test_duplicate_points_change_nothing():
     twice = cutpursuit.segment(np.r_[points, points], 20, 1.0)
     assert len(np.unique(once)) > 1
     assert (twice[:len(points)] == once).all() and (twice[len(points):] == once).all()
+
+
+def test_a_thick_trunk_is_cut_into_whole_rings_not_arcs():
+    rng = np.random.default_rng(4)
+    points = tube([0, 0, 0], [0, 0, 3], 1.2, 0.03, rng)          # far thicker than a fixed price keeps whole
+    seg = cutpursuit.segment(points, 20, 1.0, rings=True)
+    angle = np.arctan2(points[:, 1], points[:, 0])
+    for s_ in np.unique(seg):
+        mine = seg == s_
+        if mine.sum() < 0.01 * len(points):
+            continue
+        sectors = np.unique(np.floor((angle[mine] + np.pi) / (2 * np.pi) * 36).astype(int))
+        assert len(sectors) >= 0.8 * 36                             # each piece goes all round the trunk

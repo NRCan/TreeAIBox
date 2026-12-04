@@ -266,11 +266,11 @@ def thin(xyz, cell, key=None):
 
 def initSegmentation(pts,K_stem=5,reg_strength_stem=1.0,K_branch=10,reg_strength_branch=1.0,progress_callback=lambda x: None):
     """Segments of the wood points pts (x, y, z, stemcls: above 1 for stem points), stem and other wood apart, each
-    with its own neighbours (K) and strength (cutpursuit.segment)."""
+    with its own neighbours (K) and strength (cutpursuit.segment); stem wood also kept in whole rings where thick."""
     progress_callback(0)
     init_segs = np.zeros(len(pts), dtype=np.int32)
     stem = pts[:, -1] > 1.0
-    init_segs[stem] = segment(pts[stem, :3], K_stem, reg_strength_stem)
+    init_segs[stem] = segment(pts[stem, :3], K_stem, reg_strength_stem, rings=True)
     progress_callback(50)
     first = int(init_segs[stem].max()) + 1 if stem.any() else 0
     init_segs[~stem] = segment(pts[~stem, :3], K_branch, reg_strength_branch) + first

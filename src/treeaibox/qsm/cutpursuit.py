@@ -13,6 +13,19 @@ energy itself gives along a member, L = (6 K strength h)^(1/3), h the point spac
 twentieth of a piece, and for fine settings the cell is about the spacing and the points are used as they are.
 Duplicate points are counted once.
 
+Thick members. With one price per link the energy itself cuts thick rings into arcs side by side: halving a ring
+band of radius r and length L saves about 2.55 r^3 L / h^2 of distortion, while its two seams cost about
+0.24 strength K^1.5 L / h (the links crossing a seam), so rings split once r^3 > 0.094 strength K^1.5 h (about 0.34 m
+for the stem setting; seen on trunks of 0.5 to 1 m, with cut_pursuit_py on all points as well). Where a ring would
+split, each link's price is raised by (r / r_limit)^3, exactly what keeps that ring whole; elsewhere nothing changes.
+This is done for stem wood only (rings=True): in branch wood the measured radius is the size of a cluster of
+branches, not of one member (one crown's branches, a few centimetres thick, measured 38 cm), and raising prices there
+merged separate branches (361 segments became 187).
+r is the local radius, measured from the points: around a point the middle eigenvalue of its neighbourhood's spread
+grows with the neighbourhood's size s while the neighbourhood is a patch of bark (log-slope 2) and stops once it
+wraps the member (log-slope 0); r is read where the slope first falls below 1 (r = sqrt(2 lambda_2)), on a pyramid
+of cells so each level costs about the same. On trunks it agrees with circle fits within 1 to 3 cm.
+
 Solver (working set): segments start as the graph's connected pieces, each at its weighted mean.
   split  every segment proposes two values (a weighted 2-means, started along its main direction); one s-t minimum
          cut decides, for all segments at once, which node takes which; the two values are refitted to their sides
@@ -151,8 +164,48 @@ def weighted_cells(xyz, K, strength, cell):
     return y, w, key // m, key % m, strength * cnt.astype(np.float64), cid
 
 
-def segment(xyz, K, strength):
-    """Segment id (from 0) for every point of xyz: the QSM's cut pursuit with K neighbours and this strength."""
+def _thin(xyz, w, cell):
+    ijk = np.floor((xyz - xyz.min(0)) / cell).astype(np.int64)
+    _, back = np.unique(ijk, axis=0, return_inverse=True)
+    back = back.ravel()
+    m = back.max() + 1
+    W = np.bincount(back, w, m)
+    return np.stack([np.bincount(back, w * xyz[:, k], m) for k in range(3)], 1) / W[:, None], W, back
+
+
+def local_radius(xyz, w):
+    """The radius of the wood around every point of xyz (weights w), floored at the points' spacing (module text)."""
+    u = xyz
+    h = float(np.median(cKDTree(u).query(u, k=2)[0][:, 1]))
+    n = len(xyz)
+    r = np.full(n, np.nan)
+    prev = None
+    s = 2 * h
+    top = np.ptp(xyz, axis=0).max()
+    while s < top and np.isnan(r).any():
+        level, wl, back = _thin(xyz, w, s / 4)
+        m = len(level)
+        pairs = cKDTree(level).query_pairs(s, output_type="ndarray")
+        rows = np.r_[pairs[:, 0], pairs[:, 1], np.arange(m)]
+        cols = np.r_[pairs[:, 1], pairs[:, 0], np.arange(m)]
+        M = coo_matrix((wl[cols], (rows, cols)), shape=(m, m)).tocsr()
+        Wm = np.asarray(M.sum(1)).ravel()
+        mu = (M @ level) / Wm[:, None]
+        xx = np.stack([level[:, i] * level[:, j] for i in range(3) for j in range(3)], 1)
+        cov = ((M @ xx) / Wm[:, None]).reshape(m, 3, 3) - mu[:, :, None] * mu[:, None, :]
+        lam2 = np.maximum(np.linalg.eigvalsh(cov)[:, 1], 0)[back]
+        if prev is not None:
+            bent = (lam2 < 2 * prev) & np.isnan(r)
+            r[bent] = np.sqrt(2 * lam2[bent])
+        prev = lam2
+        s *= 2
+    r[np.isnan(r)] = np.sqrt(2 * prev[np.isnan(r)]) if prev is not None else h
+    return np.maximum(r, h)
+
+
+def segment(xyz, K, strength, rings=False):
+    """Segment id (from 0) for every point of xyz: the QSM's cut pursuit with K neighbours and this strength; rings:
+    raise the link price where the energy would cut a thick ring into arcs (for stem wood, see the module text)."""
     xyz = np.asarray(xyz, np.float64)
     if len(xyz) == 0:
         return np.zeros(0, np.int64)
@@ -163,5 +216,9 @@ def segment(xyz, K, strength):
     h = float(np.median(cKDTree(u).query(u, k=2)[0][:, 1]))
     L = (6 * K * strength * h) ** (1 / 3)
     y, w, eu, ev, lam, cid = weighted_cells(u, K, strength, max(L / 20, h / 2))
+    if rings:
+        r = local_radius(y, w)
+        r_limit = (0.094 * strength * K ** 1.5 * h) ** (1 / 3)
+        lam = lam * np.maximum(1.0, ((r[eu] + r[ev]) / 2 / r_limit) ** 3)
     seg, _ = solve(y, w, eu, ev, lam)
     return np.unique(seg[cid], return_inverse=True)[1].ravel()[back]
