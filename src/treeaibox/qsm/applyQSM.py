@@ -278,9 +278,11 @@ def initSegmentation(pts,K_stem=5,reg_strength_stem=1.0,K_branch=10,reg_strength
     return init_segs
 
 
-def refineBranchHead(tree,segs_centroids,max_distance=0.3):
-    """Re-attach each branch's head to the nearby head its direction continues best. The stem (tree[0]) is left
-    alone: its first node is the root of the tree, and moving it left the lowest stem as a separate branch."""
+def refineBranchHead(tree,segs_centroids):
+    """Re-attach each branch's head (its junction) to the nearby junction its direction continues best, among those no
+    farther from the branch's first node than its own junction: a kink is straightened, the link never lengthened.
+    The stem (tree[0]) is left alone: its first node is the root of the tree, and moving it left the lowest stem as a
+    separate branch."""
     branch_path_idx=np.array([i for i,path in enumerate(tree) if i>0 and len(path)>2])
     if len(branch_path_idx)==0:
         return tree
@@ -290,19 +292,19 @@ def refineBranchHead(tree,segs_centroids,max_distance=0.3):
     branch_head_previous_previous_pts=segs_centroids[branch_head_segment[:, 2]][:, :3]
     branch_head_previous_dir=branch_head_previous_previous_pts-branch_head_previous_pts
     branch_head_previous_dir=branch_head_previous_dir/np.linalg.norm(branch_head_previous_dir, axis=-1)[:, np.newaxis]
+    own_link=np.linalg.norm(branch_head_previous_pts-branch_head_pts, axis=1)
 
     kdtree = cKDTree(branch_head_pts)
-    branch_head_nn_distances, branch_head_nn_indices = kdtree.query(branch_head_previous_pts, k=4,distance_upper_bound=max_distance)
+    branch_head_nn_distances, branch_head_nn_indices = kdtree.query(branch_head_previous_pts, k=min(4, len(branch_head_pts)))
+    branch_head_nn_distances = branch_head_nn_distances.reshape(len(branch_head_pts), -1)
+    branch_head_nn_indices = branch_head_nn_indices.reshape(len(branch_head_pts), -1)
     for i in range(len(branch_head_previous_pts)):
-        valid_i=np.where(np.all([branch_head_nn_distances[i, :]>0,(~np.isinf(branch_head_nn_distances[i, :]))],axis=0))[0]#find head from the second: not too far and not itself
+        valid_i=np.flatnonzero((branch_head_nn_distances[i]>0) & (branch_head_nn_distances[i]<=own_link[i]))   # not itself, not farther
         if len(valid_i)>0:
             branch_head_vec=(branch_head_previous_pts[i]-branch_head_pts[branch_head_nn_indices[i, valid_i]])
             branch_head_dir=branch_head_vec/np.linalg.norm(branch_head_vec, axis=-1)[:, np.newaxis]
-            if len(branch_head_dir)>1:
-                branch_head_nn_idx=np.argmin(np.arccos(np.dot(branch_head_dir,branch_head_previous_dir[i])))
-            else:
-                branch_head_nn_idx=0
-            tree[branch_path_idx[i]][0]=branch_head_segment[branch_head_nn_indices[i,valid_i[branch_head_nn_idx]],0]
+            best=valid_i[np.argmax(branch_head_dir@branch_head_previous_dir[i])]      # the straightest continuation
+            tree[branch_path_idx[i]][0]=branch_head_segment[branch_head_nn_indices[i,best],0]
     return tree
 
 def recreateTreePath(stems_idx,graph,n_segs_centroids,max_graph_distance,tree=None,init_seg_id=2,segs_labels=None):# this needs to be improved
@@ -341,18 +343,22 @@ def recreateTreePath(stems_idx,graph,n_segs_centroids,max_graph_distance,tree=No
             #     segs_centroids[path[::-1],k] = movingAverage(segs_centroids[path[::-1],k],smooth_ma_k)
     return tree,segs_labels,seg_id-1
 
-def cleanTree(tree,segs_centroids_counts,segs_labels,min_pts=5):
+def cleanTree(tree,segs_centroids_counts,segs_labels,min_pts):
+    """Drop branches of a single segment holding fewer than min_pts points (applyQSM: the segment graph's neighbourhood
+    size, so a piece smaller than one neighbourhood, which cannot hold one point's links, counts as noise)."""
     keep_idx=[]
     for i,path in enumerate(tree):
         if len(path)<3:
-            if segs_centroids_counts[path[-1]] <= min_pts:
+            if segs_centroids_counts[path[-1]] < min_pts:
                 segs_labels[path[1:]]=0.0
                 continue
         keep_idx.append(i)
     tree=[tree[idx] for idx in keep_idx]
     return tree,segs_labels
 
-def calculateRadius(pts,tree,segs_centroids,min_r=0.04):# this needs to be improved
+def calculateRadius(pts,tree,segs_centroids):
+    """Radius per node: a circle fit across the path where it fits, else the median distance of the segment's points
+    from its centre across the path; a segment of a single point takes its path's median radius."""
     _, segs_centroids_group = npi.group_by(pts[:, -1].astype(np.int32), np.arange(len(pts[:, -1])))
     tree_centroid_radius=[]
     for path in tree:
@@ -372,8 +378,17 @@ def calculateRadius(pts,tree,segs_centroids,min_r=0.04):# this needs to be impro
                 else:
                     # path_centroid_radius.append(np.array([xc,yc,segs_centroids[node,2],np.minimum(r,r0*1.2)]))
                     path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],np.minimum(r,r0*1.2)]))
+            elif len(segs_centroids_group[node]) > 1:
+                segs_vec = pts[segs_centroids_group[node],:3]-segs_centroids[node,:3]
+                across = segs_vec - np.outer(segs_vec @ segs_centroid_dir[i,:3], segs_centroid_dir[i,:3])
+                path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],np.median(np.linalg.norm(across, axis=1))]))
             else:
-                path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],min_r]))
+                path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],np.nan]))
+        radii = np.array([node[3] for node in path_centroid_radius])
+        if np.isnan(radii).any():
+            fill = np.nanmedian(radii) if np.isfinite(radii).any() else float(np.median(np.linalg.norm(np.diff(segs_centroids[path,:3], axis=0), axis=1))) / 2
+            for k in np.flatnonzero(np.isnan(radii)):
+                path_centroid_radius[k][3] = fill
 
         if len(path_centroid_radius)>3:
             # Apply moving median filter to the radii
@@ -462,7 +477,7 @@ def findStem(centroids, stem_label, rows, cols, dist, gaps, reach, weight_min_di
     return np.array(path[::-1])
 
 
-def applyQSM(pts,k_neighbors=6,head_distance=0.4,progress_callback=lambda x: None):#pts[x,y,z,stemcls[stem:1],init_segs]
+def applyQSM(pts,k_neighbors=6,progress_callback=lambda x: None):#pts[x,y,z,stemcls[stem:1],init_segs]
     """The tree from the wood points pts (x, y, z, stem: above 0 for stem points, segment). Returns the paths of
     segments (the stem first), the segment centroids, the branch of every point and every path's nodes with radii."""
     progress_callback(0)
@@ -487,8 +502,8 @@ def applyQSM(pts,k_neighbors=6,head_distance=0.4,progress_callback=lambda x: Non
     tree, segs_labels, _ = recreateTreePath(stems_idx, graph, n, np.inf)
     progress_callback(70)
 
-    tree = refineBranchHead(tree, segs_centroids, max_distance=head_distance)
-    tree, segs_labels = cleanTree(tree, segs_centroids_counts, segs_labels)
+    tree = refineBranchHead(tree, segs_centroids)
+    tree, segs_labels = cleanTree(tree, segs_centroids_counts, segs_labels, k_neighbors)
     tree_centroid_radius = calculateRadius(pts, tree, segs_centroids)
     progress_callback(80)
     return tree, segs_centroids, segs_labels[seg].astype(np.int32), tree_centroid_radius
