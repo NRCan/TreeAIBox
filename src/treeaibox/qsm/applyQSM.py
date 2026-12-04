@@ -11,7 +11,8 @@ spanning tree). A gap no wider than the segments' own is full contact; beyond th
 (The median distance to the nearest point is not the scale: along a scan line points lie millimetres apart while the
 lines are centimetres apart, so ordinary contact across a line looked like a gap, and a co-dominant stem went home by
 a 1.45 m jump to the other stem.) A link costs t (w d)^2 + (1 - t) d, d the distance between the centroids: nearly free
-between touching segments, its length across a gap. No link is cut and no path is limited in length, so every piece
+between touching segments, its length across a gap of an ordinary length (d^2 / step, step the median length of
+touching links, so a long jump costs more than a chain of short links through the wood on the way). No link is cut and no path is limited in length, so every piece
 of wood is reached; pieces of the wood apart from all their nearest segments are joined at their shortest gap.
 
 Segments: the cut pursuit's energy (cutpursuit.py), solved by our own solver on weighted cells: cells of points much
@@ -401,11 +402,43 @@ def calculateRadius(pts,tree,segs_centroids):
         tree_centroid_radius.append(path_centroid_radius)
     return tree_centroid_radius
 
+def nearestOther(pts, label):
+    """For every label, the nearest pair of points (one with the label, one without): returns (distance, point inside,
+    point outside) per label, from 0. Neighbours are looked up 16 at a time; a label with no other label among them is
+    looked up against all other points."""
+    n = len(pts)
+    m = int(label.max()) + 1
+    tree = cKDTree(pts)
+    d, j = tree.query(pts, k=min(16, n))
+    d, j = d.reshape(n, -1), j.reshape(n, -1)
+    other = label[j] != label[:, None]
+    has = other.any(1)
+    first = other.argmax(1)
+    dist = np.where(has, d[np.arange(n), first], np.inf)
+    partner = j[np.arange(n), first]
+    best = np.full(m, np.inf)
+    np.minimum.at(best, label, dist)
+    inside, outside = np.full(m, -1), np.full(m, -1)
+    at = np.flatnonzero(np.isfinite(dist) & (dist == best[label]))
+    inside[label[at]], outside[label[at]] = at, partner[at]
+    for g in np.flatnonzero(~np.isfinite(best)):
+        mine, rest = np.flatnonzero(label == g), np.flatnonzero(label != g)
+        if len(rest) == 0:
+            continue
+        dd, jj = cKDTree(pts[rest]).query(pts[mine])
+        i = int(np.argmin(dd))
+        best[g], inside[g], outside[g] = dd[i], mine[i], rest[jj[i]]
+    return best, inside, outside
+
+
 def segmentLinks(pts, seg, centroids, k):
     """The links between segments (seg: segment per point, from 0): each segment to its k nearest centroids, and the
-    segments whose points are nearest neighbours; while the segments are in pieces, each piece to its nearest
-    segment outside. Returns rows, cols, centroid distances, gaps between the segments' points, and the larger of the
-    two segments' reach (the longest edge of the minimum spanning tree of its points' k-nearest-neighbour graph)."""
+    segments whose points are nearest neighbours; then every piece of touching segments (gap within reach) to the
+    nearest wood outside it, measured between points; while the segments are still in pieces, each piece to the nearest
+    wood outside it in the same way. (Pieces used to be joined only while the graph was disconnected, by centroid
+    distance: a sparse piece reached by one long link was never offered its 20 cm neighbour, and the rule bridged 2 to
+    4 m across empty crown.) Returns rows, cols, centroid distances, gaps between the segments' points, and the larger
+    of the two segments' reach (the longest edge of the minimum spanning tree of its points' k-nearest-neighbour graph)."""
     n = len(centroids)
     d, j = cKDTree(centroids).query(centroids, k=min(k + 1, n))
     j = j.reshape(n, -1)
@@ -434,36 +467,50 @@ def segmentLinks(pts, seg, centroids, k):
         return float(trees[big].query(trees[small].data)[0].min())
 
     gaps = np.array([gap(i, j) for i, j in pairs])
+
+    def bridges(piece):
+        """Each piece's link to the nearest wood outside it (between points)."""
+        dist_p, inside, outside = nearestOther(pts, piece[seg])
+        ok = (inside >= 0) & (outside >= 0)
+        new = np.sort(np.c_[seg[inside[ok]], seg[outside[ok]]], axis=1)
+        return new, dist_p[ok]
+
+    touching = gaps <= np.maximum(reach[pairs[:, 0]], reach[pairs[:, 1]])
+    _, piece = connected_components(coo_matrix((np.ones(int(touching.sum())), (pairs[touching, 0], pairs[touching, 1])), shape=(n, n)), directed=False)
+    new, new_gaps = bridges(piece)
+    pairs, gaps = np.r_[pairs, new], np.r_[gaps, new_gaps]
     while True:
         m, piece = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)), directed=False)
         if m == 1:
             break
-        joins = []
-        for p in range(m):
-            mine, rest = np.flatnonzero(piece == p), np.flatnonzero(piece != p)
-            dd, jj = cKDTree(centroids[rest]).query(centroids[mine])
-            i = int(np.argmin(dd))
-            joins.append(sorted((mine[i], rest[jj[i]])))
-        joins = np.unique(np.array(joins), axis=0)
-        pairs, gaps = np.r_[pairs, joins], np.r_[gaps, [gap(i, j) for i, j in joins]]
+        new, new_gaps = bridges(piece)
+        pairs, gaps = np.r_[pairs, new], np.r_[gaps, new_gaps]
+    key = pairs[:, 0].astype(np.int64) * n + pairs[:, 1]
+    _, first = np.unique(key, return_index=True)
+    pairs, gaps = pairs[first], gaps[first]
     dist = np.linalg.norm(centroids[pairs[:, 0]] - centroids[pairs[:, 1]], axis=1)
     return pairs[:, 0], pairs[:, 1], dist, gaps, np.maximum(reach[pairs[:, 0]], reach[pairs[:, 1]])
 
 
-def softCost(dist, gaps, reach, weight_min_dist):
-    """t (w d)^2 + (1 - t) d, with t = exp(-max(gap - reach, 0) / reach) the degree to which two segments touch."""
+def softCost(dist, gaps, reach, weight_min_dist, step):
+    """t (w d)^2 + (1 - t) d^2 / step, with t = exp(-max(gap - reach, 0) / reach) the degree to which two segments
+    touch and step the ordinary length of a link (the median over touching links). Both parts grow with the square of
+    the distance, so a path goes node by node and never skips (two short links cost less than one long one, the
+    reason touching links were already squared); a gap of an ordinary length costs about its length, a long one more
+    than a chain of short links through the wood on the way. (With gaps at their length, one straight 4 m jump across a
+    sparse crown was never longer than the chain of pieces along the branch, and was taken.)"""
     t = np.exp(-np.maximum(gaps - reach, 0) / reach)
-    return np.maximum(t * (weight_min_dist * dist) ** 2 + (1 - t) * dist, 1e-12)
+    return np.maximum(t * (weight_min_dist * dist) ** 2 + (1 - t) * dist ** 2 / step, 1e-12)
 
 
-def findStem(centroids, stem_label, rows, cols, dist, gaps, reach, weight_min_dist=0.05):
+def findStem(centroids, stem_label, rows, cols, dist, gaps, reach, step, weight_min_dist=0.05):
     """The stem: among the stem segments, the shortest path from the lowest one to the one farthest along it."""
     n = len(centroids)
     stem_seg = np.flatnonzero(stem_label > 0)
     if len(stem_seg) == 0:
         stem_seg = np.arange(n)
     inside = np.isin(rows, stem_seg) & np.isin(cols, stem_seg)
-    graph = csr_matrix((softCost(dist[inside], gaps[inside], reach[inside], weight_min_dist), (rows[inside], cols[inside])), shape=(n, n))
+    graph = csr_matrix((softCost(dist[inside], gaps[inside], reach[inside], weight_min_dist, step), (rows[inside], cols[inside])), shape=(n, n))
     start = int(stem_seg[np.argmin(centroids[stem_seg, 2])])
     cost, predecessors = dijkstra(graph, directed=False, indices=start, return_predecessors=True)
     reached = np.flatnonzero(np.isfinite(cost))
@@ -492,11 +539,13 @@ def applyQSM(pts,k_neighbors=6,progress_callback=lambda x: None):#pts[x,y,z,stem
     rows, cols, dist, gaps, reach = segmentLinks(kept, kept_seg, segs_centroids, k_neighbors)
     progress_callback(30)
 
-    stems_idx = findStem(segs_centroids, stem_label, rows, cols, dist, gaps, reach)
+    touching = gaps <= reach
+    step = float(np.median(dist[touching])) if touching.any() else float(np.median(dist))
+    stems_idx = findStem(segs_centroids, stem_label, rows, cols, dist, gaps, reach, step)
     on_stem = np.zeros(n, bool)
     on_stem[stems_idx] = True
     keep = ~(on_stem[rows] & on_stem[cols])                     # the stem is one branch already
-    graph = csr_matrix((softCost(dist[keep], gaps[keep], reach[keep], 0.03), (rows[keep], cols[keep])), shape=(n, n))
+    graph = csr_matrix((softCost(dist[keep], gaps[keep], reach[keep], 0.03, step), (rows[keep], cols[keep])), shape=(n, n))
     progress_callback(50)
 
     tree, segs_labels, _ = recreateTreePath(stems_idx, graph, n, np.inf)
