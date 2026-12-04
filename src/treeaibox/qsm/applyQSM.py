@@ -13,6 +13,12 @@ lines are centimetres apart, so ordinary contact across a line looked like a gap
 a 1.45 m jump to the other stem.) A link costs t (w d)^2 + (1 - t) d, d the distance between the centroids: nearly free
 between touching segments, its length across a gap. No link is cut and no path is limited in length, so every piece
 of wood is reached; pieces of the wood apart from all their nearest segments are joined at their shortest gap.
+
+The segments and the links are found on the wood thinned to one point per cell, the cell being the spacing the branch
+wood is scanned at: the whole tree is then sampled evenly, at the detail of its thinnest wood, so a densely scanned
+trunk is cut like a sparse one, and the time follows the size of the tree, not the number of points (cut pursuit on
+the stem points took about 90 % of the time; one 2.1-million-point tree thins to 181,000). Every point then takes the
+segment of its cell; radii are fitted on all the points.
 """
 import math
 import numpy as np
@@ -283,6 +289,34 @@ def branchSegmentation(branch_pts,K=5, reg_strength=1.0,resolution=0.0):
     else:
         return labels, len(np.unique(labels))
 
+def thinningCell(xyz, stem):
+    """The spacing the branch wood is scanned at: the median distance from a point to its nearest distinct point,
+    over the wood that is not stem (over the stem when there is no other wood). 0 when it cannot be measured."""
+    part = np.unique(xyz[~stem] if np.count_nonzero(~stem) > 1 else xyz, axis=0)
+    if len(part) < 2:
+        return 0.0
+    return float(np.median(cKDTree(part).query(part, k=2)[0][:, 1]))
+
+
+def thin(xyz, cell, key=None):
+    """One point per cell of the given size (the mean of its points), cells split further by key if given. Returns
+    the kept points, their key, and for every input point the index of its kept point."""
+    if cell <= 0 or len(xyz) == 0:
+        return xyz, key, np.arange(len(xyz))
+    ijk = np.floor((xyz - xyz.min(0)) / cell).astype(np.int64)
+    if key is not None:
+        ijk = np.c_[ijk, key]
+    _, back = np.unique(ijk, axis=0, return_inverse=True)
+    back = back.ravel()
+    m = int(back.max()) + 1
+    kept = np.stack([np.bincount(back, xyz[:, k], m) for k in range(3)], 1) / np.bincount(back, minlength=m)[:, None]
+    kept_key = None
+    if key is not None:
+        kept_key = np.zeros(m, key.dtype)
+        kept_key[back] = key
+    return kept.astype(xyz.dtype), kept_key, back
+
+
 def segmentPieces(xyz, K, reg_strength):
     """branchSegmentation on each piece of the K-nearest-neighbour graph alone. The cut's objective adds up over the
     pieces, so the answer is the same; but given many pieces at once (61 on one tree's branch wood) the library
@@ -308,21 +342,29 @@ def segmentPieces(xyz, K, reg_strength):
 
 
 def initSegmentation(pts,K_stem=5,reg_strength_stem=1.0,K_branch=10,reg_strength_branch=1.0,progress_callback=lambda x: None):
-    """Segments of the wood points pts (x, y, z, stemcls: above 1 for stem points), stem and other wood apart."""
+    """Segments of the wood points pts (x, y, z, stemcls: above 1 for stem points), stem and other wood apart, cut on
+    the wood thinned to the spacing of its branch wood (thinningCell); every point takes its cell's segment."""
     progress_callback(0)
     init_segs = np.zeros(len(pts), dtype=np.int32)
     stem = pts[:, -1] > 1.0
-    init_segs[stem] = segmentPieces(pts[stem, :3], K_stem, reg_strength_stem)
+    cell = thinningCell(pts[:, :3], stem)
+    kept, _, back = thin(pts[stem, :3], cell)
+    init_segs[stem] = segmentPieces(kept, K_stem, reg_strength_stem)[back]
     progress_callback(50)
     first = int(init_segs[stem].max()) + 1 if stem.any() else 0
-    init_segs[~stem] = segmentPieces(pts[~stem, :3], K_branch, reg_strength_branch) + first
+    kept, _, back = thin(pts[~stem, :3], cell)
+    init_segs[~stem] = segmentPieces(kept, K_branch, reg_strength_branch)[back] + first
     progress_callback(100)
     return init_segs
 
 
 def refineBranchHead(tree,segs_centroids,max_distance=0.3):
-    branch_head_segment=np.array([path[:3] for path in tree if len(path)>2])
-    branch_path_idx=np.array([i for i,path in enumerate(tree) if len(path)>2])
+    """Re-attach each branch's head to the nearby head its direction continues best. The stem (tree[0]) is left
+    alone: its first node is the root of the tree, and moving it left the lowest stem as a separate branch."""
+    branch_path_idx=np.array([i for i,path in enumerate(tree) if i>0 and len(path)>2])
+    if len(branch_path_idx)==0:
+        return tree
+    branch_head_segment=np.array([tree[i][:3] for i in branch_path_idx])
     branch_head_pts=segs_centroids[branch_head_segment[:,0]][:, :3]
     branch_head_previous_pts=segs_centroids[branch_head_segment[:, 1]][:, :3]
     branch_head_previous_previous_pts=segs_centroids[branch_head_segment[:, 2]][:, :3]
@@ -511,7 +553,8 @@ def applyQSM(pts,k_neighbors=6,head_distance=0.4,progress_callback=lambda x: Non
     segs_centroids = npg.aggregate(seg, pts[:, :3], axis=0, func=np.mean, size=n)
     segs_centroids_counts = npg.aggregate(seg, 1, size=n)
     stem_label = npg.aggregate(seg, pts[:, -2], func=np.max, size=n)
-    rows, cols, dist, gaps, reach = segmentLinks(pts[:, :3], seg, segs_centroids, k_neighbors)
+    kept, kept_seg, _ = thin(pts[:, :3], thinningCell(pts[:, :3], pts[:, -2] > 0), seg)
+    rows, cols, dist, gaps, reach = segmentLinks(kept, kept_seg, segs_centroids, k_neighbors)
     progress_callback(30)
 
     stems_idx = findStem(segs_centroids, stem_label, rows, cols, dist, gaps, reach)
