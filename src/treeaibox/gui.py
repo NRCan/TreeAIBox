@@ -220,8 +220,9 @@ class WebInterface(QObject):
         found = [c for c in children if type(c).__name__ == 'ccPointCloud' and "_loc" in c.getName()]
         return np.array(found[-1].points()) if found else None
 
-    def showBranches(self, pc, branches, obj_path):
-        """Add the centre lines of the stem and branches as polylines, and load the tree's mesh."""
+    def showBranches(self, pc, branches, stems, obj_path):
+        """Add the centre lines of the stems (the first `stems` of `branches`, one per tree) and of the branches as
+        polylines, and load the trees' mesh."""
         wrapper = pycc.ccHObject(f"{pc.getName()}_branch_medial")
         for i, branch in enumerate(branches):
             medial = pycc.ccPointCloud(f"{pc.getName()}_branch_medial")
@@ -230,7 +231,7 @@ class WebInterface(QObject):
             polyline = pycc.ccPolyline(medial)
             polyline.setClosed(False)
             polyline.addPointIndex(0, medial.size())
-            polyline.setName("Stem" if i == 0 else f"Branch_{i}")
+            polyline.setName(("Stem" if stems == 1 else f"Stem_{i + 1}") if i < stems else f"Branch_{i - stems + 1}")
             wrapper.addChild(polyline)
             CC.addToDB(polyline)        # hands the polyline over to CloudCompare; without it CloudCompare crashes
         CC.addToDB(wrapper)
@@ -291,7 +292,7 @@ class WebInterface(QObject):
             if "dtm" in result:
                 self.addChildCloud(pc, "_dtm", result["dtm"])
             if "branches" in result:
-                self.showBranches(pc, result["branches"], result["files"][0])
+                self.showBranches(pc, result["branches"], result["stems"], result["files"][0])
 
             self.progressUpdated.emit(100)
             notice = f"{title} processing completed for {pc.getName()}"
