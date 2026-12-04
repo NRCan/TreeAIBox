@@ -1,8 +1,9 @@
-"""QSM on small made-up trees: wood beyond a gap is reached, and separate pieces of wood are
-cut into segments each on its own."""
+"""QSM on small made-up trees: wood beyond a gap is reached, separate pieces of wood are cut into
+segments each on its own, and the segmentation solver finds the energy's obvious optimum and ignores
+duplicate points."""
 import numpy as np
 
-from treeaibox.qsm import applyQSM
+from treeaibox.qsm import applyQSM, cutpursuit
 
 
 def tube(start, end, radius, spacing, rng):
@@ -58,3 +59,25 @@ def test_separate_pieces_are_cut_on_their_own():
     for s in np.unique(segments):                          # no segment spans two pieces
         assert len(np.unique(which[segments == s])) == 1
     assert len(np.unique(segments)) > 3                    # and each piece is cut, not kept whole
+
+
+def test_the_solver_splits_two_clusters_joined_by_one_weak_link():
+    rng = np.random.default_rng(2)
+    y = np.r_[rng.normal(0, 0.01, (30, 3)), rng.normal(1, 0.01, (30, 3))]
+    w = np.ones(60)
+    inside = [(i, j) for part in (range(30), range(30, 60)) for i in part for j in part if i < j]
+    eu = np.array([a for a, _ in inside] + [0])
+    ev = np.array([b for _, b in inside] + [30])
+    lam = np.full(len(eu), 0.05)
+    seg, F = cutpursuit.solve(y, w, eu, ev, lam)
+    assert len(np.unique(seg)) == 2 and len(np.unique(seg[:30])) == 1 and len(np.unique(seg[30:])) == 1
+    assert F < cutpursuit.energy(y, w, eu, ev, lam, np.zeros(60, np.int64))     # better than one segment
+
+
+def test_duplicate_points_change_nothing():
+    rng = np.random.default_rng(3)
+    points = tube([0, 0, 0], [0, 0, 3], 0.1, 0.02, rng)
+    once = cutpursuit.segment(points, 20, 1.0)
+    twice = cutpursuit.segment(np.r_[points, points], 20, 1.0)
+    assert len(np.unique(once)) > 1
+    assert (twice[:len(points)] == once).all() and (twice[len(points):] == once).all()

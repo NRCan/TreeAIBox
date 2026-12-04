@@ -14,11 +14,12 @@ a 1.45 m jump to the other stem.) A link costs t (w d)^2 + (1 - t) d, d the dist
 between touching segments, its length across a gap. No link is cut and no path is limited in length, so every piece
 of wood is reached; pieces of the wood apart from all their nearest segments are joined at their shortest gap.
 
-The segments and the links are found on the wood thinned to one point per cell, the cell being the spacing the branch
-wood is scanned at: the whole tree is then sampled evenly, at the detail of its thinnest wood, so a densely scanned
-trunk is cut like a sparse one, and the time follows the size of the tree, not the number of points (cut pursuit on
-the stem points took about 90 % of the time; one 2.1-million-point tree thins to 181,000). Every point then takes the
-segment of its cell; radii are fitted on all the points.
+Segments: the cut pursuit's energy (cutpursuit.py), solved by our own solver on weighted cells: cells of points much
+closer together than any segment, each weighted by the points it stands for, links priced by the point links they
+stand for, so the same optimum is sought with far fewer unknowns (one tree's 308,598 stem points as 12,374 cells: the
+same segments, 2.9 s instead of 28 s for the whole step); it starts from the wood's connected pieces, so separate
+pieces never share a segment. Links between segments are measured on the wood thinned to one point per cell of the
+spacing its branch wood is scanned at; radii are fitted on all the points.
 """
 import math
 import numpy as np
@@ -31,8 +32,9 @@ from scipy.spatial import cKDTree
 from scipy import interpolate
 from scipy.signal import medfilt
 
-import cut_pursuit_py
 from circle_fit import riemannSWFLa
+
+from .cutpursuit import segment
 
 
 import xml.etree.ElementTree as ET
@@ -234,61 +236,6 @@ def findNearestTarget(graph,target_indices,max_graph_distance=np.inf):
     nearest_distances=nearest_distances[~filter_ind]
     return nearest_targets,nearest_idx,nearest_distances,predecessors
 
-def branchSegmentation(branch_pts,K=5, reg_strength=1.0,resolution=0.0):
-
-    if resolution>0:
-        xyz_min = np.min(branch_pts[:, :3], axis=0)
-        xyz_max = np.max(branch_pts[:, :3], axis=0)
-
-        block_shape = np.floor((xyz_max[:3] - xyz_min[:3]) / resolution).astype(np.int32) + 1
-        block_shape = block_shape[[1, 0, 2]]
-
-        block_x = xyz_max[1] - branch_pts[:, 1]
-        block_y = branch_pts[:, 0] - xyz_min[0]
-        block_z = branch_pts[:, 2] - xyz_min[2]
-
-        block_ijk = np.floor(np.concatenate([block_x[:, np.newaxis], block_y[:, np.newaxis], block_z[:, np.newaxis]], axis=1) / resolution).astype(np.int32)
-        block_idx = np.ravel_multi_index((np.transpose(block_ijk)).astype(np.int32), block_shape)
-        block_idx_u, block_idx_uidx, block_inverse_idx = np.unique(block_idx, return_index=True, return_inverse=True)
-
-        pts_dec = branch_pts[block_idx_uidx]
-        pts_dec=pts_dec[:,:3]
-    else:
-        pts_dec=branch_pts[:,:3]
-
-
-
-    # cluster_centers, labels = mean_shift(pts_dec[:,:3], bandwidth=bandwidth,bin_seeding=True)
-
-    kdtree = cKDTree(pts_dec)
-    _, nn_idx = kdtree.query(pts_dec, k=K+1)
-
-    # Prepare graph structure
-    indices = nn_idx[:, 1:]  # exclude self
-    n_nodes = len(pts_dec)
-
-    # Create edge lists
-    eu = np.repeat(np.arange(n_nodes), K)
-    ev = indices.ravel()
-
-    # Edge weights
-    edge_weights = np.ones_like(eu, dtype=np.float32)*reg_strength
-
-    # Perform cut pursuit
-    labels = cut_pursuit_py.perform_cut_pursuit(
-        reg_strength=reg_strength,  # Regularization strength
-        D=3,  # Dimension of points
-        pc_vec=pts_dec.astype(np.float32),  # Point cloud
-        edge_weights=edge_weights,
-        Eu=eu.astype(np.uint32),
-        Ev=ev.astype(np.uint32),
-        verbose=False
-    )
-    if resolution>0:
-        return labels[block_inverse_idx],len(np.unique(labels))
-    else:
-        return labels, len(np.unique(labels))
-
 def thinningCell(xyz, stem):
     """The spacing the branch wood is scanned at: the median distance from a point to its nearest distinct point,
     over the wood that is not stem (over the stem when there is no other wood). 0 when it cannot be measured."""
@@ -317,43 +264,16 @@ def thin(xyz, cell, key=None):
     return kept.astype(xyz.dtype), kept_key, back
 
 
-def segmentPieces(xyz, K, reg_strength):
-    """branchSegmentation on each piece of the K-nearest-neighbour graph alone. The cut's objective adds up over the
-    pieces, so the answer is the same; but given many pieces at once (61 on one tree's branch wood) the library
-    returned a single segment at any strength. Returns segment ids from 0."""
-    n = len(xyz)
-    if n == 0:
-        return np.zeros(0, np.int32)
-    _, nn = cKDTree(xyz).query(xyz, k=min(K + 1, n))
-    nn = nn.reshape(n, -1)
-    m = nn.shape[1] - 1
-    _, piece = connected_components(coo_matrix((np.ones(n * m), (np.repeat(np.arange(n), m), nn[:, 1:].ravel())), shape=(n, n)),
-                                    directed=False)
-    labels, used = np.zeros(n, np.int32), 0
-    for members in np.split(np.argsort(piece, kind="stable"), np.cumsum(np.bincount(piece))[:-1]):
-        if len(members) > K + 1:
-            found, _ = branchSegmentation(xyz[members], K=K, reg_strength=reg_strength)
-            found = np.unique(found, return_inverse=True)[1].ravel()
-        else:
-            found = np.zeros(len(members), np.int64)
-        labels[members] = found + used
-        used += int(found.max()) + 1
-    return labels
-
-
 def initSegmentation(pts,K_stem=5,reg_strength_stem=1.0,K_branch=10,reg_strength_branch=1.0,progress_callback=lambda x: None):
-    """Segments of the wood points pts (x, y, z, stemcls: above 1 for stem points), stem and other wood apart, cut on
-    the wood thinned to the spacing of its branch wood (thinningCell); every point takes its cell's segment."""
+    """Segments of the wood points pts (x, y, z, stemcls: above 1 for stem points), stem and other wood apart, each
+    with its own neighbours (K) and strength (cutpursuit.segment)."""
     progress_callback(0)
     init_segs = np.zeros(len(pts), dtype=np.int32)
     stem = pts[:, -1] > 1.0
-    cell = thinningCell(pts[:, :3], stem)
-    kept, _, back = thin(pts[stem, :3], cell)
-    init_segs[stem] = segmentPieces(kept, K_stem, reg_strength_stem)[back]
+    init_segs[stem] = segment(pts[stem, :3], K_stem, reg_strength_stem)
     progress_callback(50)
     first = int(init_segs[stem].max()) + 1 if stem.any() else 0
-    kept, _, back = thin(pts[~stem, :3], cell)
-    init_segs[~stem] = segmentPieces(kept, K_branch, reg_strength_branch)[back] + first
+    init_segs[~stem] = segment(pts[~stem, :3], K_branch, reg_strength_branch) + first
     progress_callback(100)
     return init_segs
 
