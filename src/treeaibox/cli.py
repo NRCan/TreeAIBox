@@ -71,8 +71,7 @@ SETTINGS = {"cutoff": "SegFormer TLS/UAV model: height ratio (0-1) below which s
             "stem_k": "stem points: number of neighbours in the cut-pursuit graph",
             "stem_strength": "stem points: cut-pursuit regularisation",
             "branch_k": "branch points: number of neighbours in the cut-pursuit graph",
-            "branch_strength": "branch points: cut-pursuit regularisation",
-            "gap_connectivity": "distance (m) within which two segments are connected"}
+            "branch_strength": "branch points: cut-pursuit regularisation"}
 
 # What `treeaibox test` runs on each example clip, in order. A tuple selects models the
 # way the window's dropdown does (name prefix, then parts of the name) and every one of

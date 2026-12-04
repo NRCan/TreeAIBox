@@ -214,7 +214,7 @@ tls_tree.laz          PASS  woodcls_branch_tls_sam2_3D_128_2.5cm_GPU3GB         
 tls_tree.laz          PASS  woodcls_branch_tls_esegformer3D_128_2.5cm_GPU3GB                101,461 of 322,468 points in class 2
 tls_tree.laz          PASS  woodcls_branch_tls_segformer3D_112_4cm_GPU2GBDistilled          96,957 of 322,468 points in class 2
 tls_tree.laz          PASS  woodcls_branch_tls_segformer3D_112_4cm_GPU6GB                   98,015 of 322,468 points in class 2
-tls_tree.laz          PASS  qsm                                                             110 segments; wrote tls_tree_qsm.obj, tls_tree_qsm.xml
+tls_tree.laz          PASS  qsm                                                             233 segments; wrote tls_tree_qsm.obj, tls_tree_qsm.xml
 
 46 of 46 runs passed; outputs are in examples\output
 ```

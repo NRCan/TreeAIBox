@@ -2,6 +2,17 @@
 
 # Release notes
 
+## Unreleased
+
+Changes since version 1.1.1.
+
+### QSM
+
+- **Every piece of wood is reached.** QSM joined a segment to the tree only across links shorter than a cut-off (0.2 m, then 0.4 m) and along paths shorter than 40 m, so on real trees everything beyond a gap in the scan was left out: on three trees traced, 1 to 21 % of the segments were reached. Links are now never cut: two segments touch to a degree set by the gap between their points against the largest gap each segment already bridges inside itself, and a link costs between the touching cost and its length. On 18 trees, 96 to 100 % of the segments are on a branch.
+- **The stem goes on across gaps.** The stem followed only segments whose points touch within 3 cm, and on one tropical tree it stopped 4 segments up. It now uses the same costs, and ends at the stem segment farthest along it.
+- **Segments are cut piece by piece.** Given wood in many separate pieces, the cut-pursuit library returned one segment for all of it, so a crown had no branches. Each piece is now cut on its own, with the same settings.
+- *Gap defining connectivity* and *Max gap cutoff* are gone from the Skeletonization step, and `--gap-connectivity` from the `qsm` command: no cut-off is left for them to set.
+
 ## 1.1.1 (2026-12-03)
 
 Changes since version 1.1.
@@ -57,6 +68,17 @@ Changes since version 1.0.
 ---
 
 # Notes de version
+
+## Non publié
+
+Changements depuis la version 1.1.1.
+
+### QSM
+
+- **Tout le bois est atteint.** QSM ne rattachait un segment à l'arbre que par des liens plus courts qu'un seuil (0,2 m, puis 0,4 m) et par des chemins de moins de 40 m ; sur des arbres réels, tout ce qui se trouvait au-delà d'un trou du balayage était donc omis : sur trois arbres examinés, 1 à 21 % des segments étaient atteints. Les liens ne sont plus jamais coupés : deux segments se touchent à un degré fixé par l'écart entre leurs points rapporté au plus grand écart que chaque segment franchit déjà en lui-même, et un lien coûte entre le coût d'un contact et sa longueur. Sur 18 arbres, 96 à 100 % des segments sont sur une branche.
+- **La tige continue au-delà des trous.** La tige ne suivait que des segments dont les points se touchent à moins de 3 cm ; sur un arbre tropical elle s'arrêtait après 4 segments. Elle utilise maintenant les mêmes coûts et se termine au segment de tige le plus loin le long d'elle.
+- **Les segments sont découpés morceau par morceau.** Pour un bois en nombreux morceaux séparés, la bibliothèque cut-pursuit renvoyait un seul segment pour l'ensemble ; une couronne n'avait alors aucune branche. Chaque morceau est maintenant découpé seul, avec les mêmes réglages.
+- *Gap defining connectivity* et *Max gap cutoff* ne figurent plus dans l'étape Skeletonization, ni `--gap-connectivity` dans la commande `qsm` : il ne reste plus de seuil à régler.
 
 ## 1.1.1 (2026-12-03)
 

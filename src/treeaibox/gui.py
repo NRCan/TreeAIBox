@@ -368,12 +368,11 @@ class WebInterface(QObject):
         return self.runStep("Initial segmentation", lambda pc: partial(
             steps.qsm_segments, stem_k=stem_k, stem_strength=stem_strength, branch_k=branch_k, branch_strength=branch_strength))
 
-    @Slot(float, float, result=bool)
-    def applyQSM(self, gap_connectivity, max_gap):
+    @Slot(result=bool)
+    def applyQSM(self):
         return self.runStep("QSM", lambda pc: partial(
             steps.qsm, obj_path=os.path.join(self.log_local_path, f"{pc.getName()}_woodobj.obj"),
-            xml_path=os.path.join(self.log_local_path, f"{pc.getName()}_wood.xml"),
-            gap_connectivity=gap_connectivity, max_gap=max_gap))
+            xml_path=os.path.join(self.log_local_path, f"{pc.getName()}_wood.xml")))
 
     @Slot(str, result=bool)
     def copyToClipboard(self, text):
@@ -1548,15 +1547,8 @@ class TreeAIBoxNative(QMainWindow):
         lay.addWidget(seg)
 
         skel = CollapsibleGroup("Skeletonization", expanded=True)
-        kg = QGridLayout()
-        self.qsm_gap_conn = _dspin(0.03, 0, 10, 0.01, 2, 70)
-        self.qsm_max_gap = _dspin(0.4, 0, 10, 0.1, 2, 70)
-        kg.addWidget(QLabel("Gap defining connectivity (m)"), 0, 0); kg.addWidget(self.qsm_gap_conn, 0, 1)
-        kg.addWidget(QLabel("Max gap cutoff (m)"), 0, 2); kg.addWidget(self.qsm_max_gap, 0, 3)
-        skel.addLayout(kg)
         skel_btn = QPushButton("Skeletonization and Export"); skel_btn.setObjectName("applyBtn")
-        skel_btn.clicked.connect(lambda: self.backend.applyQSM(
-            self.qsm_gap_conn.value(), self.qsm_max_gap.value()))
+        skel_btn.clicked.connect(lambda: self.backend.applyQSM())
         skel.addWidget(skel_btn)
         out_btn = QPushButton("Open output path (tree structure as xml)")
         out_btn.setObjectName("applyBtn")
